@@ -6,6 +6,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
+from reasoning import reasoning_state
+from ontology.reader import OntologySource
+
 from .review import REVIEW_REPORT_VERSION, ReviewFrame
 from .revision import GraphRevision
 
@@ -14,6 +17,8 @@ def save_review_report(
     destination: Path,
     frames: list[ReviewFrame],
     revisions: dict[str, GraphRevision],
+    *,
+    ontology_source: OntologySource | None = None,
 ) -> str:
     if not frames:
         raise ValueError("Nu există grafuri de revizie de salvat.")
@@ -48,6 +53,20 @@ def save_review_report(
             "entity_iris_by_source_id": frame.entity_iris_by_source_id,
             "population_provenance": frame.population_provenance,
             "characteristic_selection": frame.characteristic_selection,
+            "identity_analysis": frame.identity_analysis,
+            "reasoning": (
+                {
+                    **frame.reasoning,
+                    "state_at_save": (
+                        reasoning_state(frame.reasoning, graph, source=ontology_source)
+                        if frame.reasoning.get("ontology_source_sha256")
+                        == frame.ontology_source_sha256
+                        else "stale"
+                    ),
+                }
+                if isinstance(frame.reasoning, dict)
+                else None
+            ),
         }
 
     revision_id = uuid4().hex
@@ -59,6 +78,21 @@ def save_review_report(
         "sources": sources,
         "graphs": graphs,
     }
+
+    for key in ("ontology_closure_sha256", "ontology_imports"):
+        values = [
+            frame.population_provenance.get(key)
+            for frame in frames
+        ]
+
+        if any(value != values[0] for value in values):
+            raise ValueError(
+                "Grafurile folosesc versiuni diferite ale importurilor."
+            )
+
+        if values[0] is not None:
+            report[key] = values[0]
+
     content = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
     temporary = None

@@ -10,7 +10,8 @@ from ontology.models import (
     OntologyConcept,
     OntologyText,
 )
-from .reader import OntologySource, read_ontology_source
+from .reader import OntologySource
+from ontology.loader import load_ontology_source
 
 
 OBO = Namespace("http://purl.obolibrary.org/obo/")
@@ -188,7 +189,7 @@ def load_ontology_with_source(
             "Fișierele OBO și OWL/XML necesită conversie în RDF."
         )
 
-    loaded = read_ontology_source(
+    loaded = load_ontology_source(
         source,
         rdf_format=selected_format,
     )
@@ -206,7 +207,7 @@ def build_ontology_catalog(
 ) -> OntologyCatalog:
     """Construiește catalogul dintr-o sursă deja citită."""
     source = loaded.path
-    graph = loaded.graph
+    graph = loaded.effective_graph
 
     concept_kinds = _find_concept_kinds(
         graph,
@@ -243,7 +244,9 @@ def build_ontology_catalog(
 
     ontology_iris = sorted({
         str(subject)
-        for subject in graph.subjects(RDF.type, OWL.Ontology)
+        for subject in loaded.graph.subjects(
+            RDF.type, OWL.Ontology
+        )
         if isinstance(subject, URIRef)
     })
 
@@ -261,7 +264,7 @@ def build_ontology_catalog(
             "prin declarațiile și relațiile suportate."
         )
 
-    if imports:
+    if imports and loaded.resolved_graph is None:
         warnings.append(
             "Ontologia declară owl:imports. Catalogul include "
             "doar informațiile din fișierul încărcat."
@@ -282,4 +285,5 @@ def build_ontology_catalog(
         ontology_iris=ontology_iris,
         imports=imports,
         warnings=warnings,
+        imports_loaded=loaded.resolved_graph is not None,
     )

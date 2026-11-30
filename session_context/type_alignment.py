@@ -47,12 +47,22 @@ class SessionTypeMapper:
     """
 
     def __init__(self, source: OntologySource):
+        root_graph = Graph()
+        root_graph += source.graph
+
         graph = Graph()
+        graph += source.effective_graph
 
-        for triple in source.graph:
-            graph.add(triple)
+        snapshot = replace(
+            source,
+            graph=root_graph,
+            resolved_graph=(
+                graph
+                if source.resolved_graph is not None
+                else None
+            ),
+        )
 
-        snapshot = replace(source, graph=graph)
         self._ontology_graph = graph
 
         self._source = str(snapshot.path)

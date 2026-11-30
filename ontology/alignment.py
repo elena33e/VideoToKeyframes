@@ -93,7 +93,11 @@ class ClassAligner:
 
         self._source = str(source.path)
         self._source_sha256 = source.source_sha256
-        self._imports = tuple(sorted(catalog.imports))
+        self._imports = (
+            ()
+            if catalog.imports_loaded
+            else tuple(sorted(catalog.imports))
+        )
         self._warnings = tuple(catalog.warnings)
 
         self._classes = frozenset(

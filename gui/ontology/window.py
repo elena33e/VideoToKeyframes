@@ -3,6 +3,7 @@
 import json
 import os
 import tkinter as tk
+from dataclasses import replace
 from pathlib import Path
 from queue import (
     Empty,
@@ -35,7 +36,9 @@ from ontology_population.review import (
     build_review_frames,
 )
 from ontology_population.session import iter_population_reports
-from ontology.reader import OntologySource, read_ontology_source
+from ontology.reader import OntologySource
+from ontology.loader import load_ontology_source
+from reasoning.service import ENGINES, verify_candidate
 from session_context.graph import snapshot_session_context
 from session_context.models import SessionContext
 from collections.abc import Callable
@@ -69,6 +72,7 @@ class OntologyWindow(ttk.Frame):
         self.provider = tk.StringVar(master=self, value="openai")
         self.model = tk.StringVar(master=self)
         self.batch_size = tk.StringVar(master=self, value=str(MAX_BATCH_SIZE))
+        self.reasoner = tk.StringVar(master=self, value="hermit")
         self.status = tk.StringVar(master=self, value="Alege un export de sesiune.")
         self.events = Queue()
         self.stop = Event()
@@ -119,10 +123,18 @@ class OntologyWindow(ttk.Frame):
             values=tuple(range(1, MAX_BATCH_SIZE + 1)), width=5,
         ).grid(row=4, column=1, sticky="w", padx=8)
 
+        ttk.Label(form, text="Motor de verificare logică").grid(
+            row=5, column=0, sticky="w", pady=5
+        )
+        ttk.Combobox(
+            form, textvariable=self.reasoner, values=ENGINES,
+            state="readonly", width=12,
+        ).grid(row=5, column=1, sticky="w", padx=8)
+
         self.generate_button = ttk.Button(
             form, text="Generează pentru cadrele selectate", command=self._start
         )
-        self.generate_button.grid(row=5, column=1, sticky="e", pady=12)
+        self.generate_button.grid(row=6, column=1, sticky="e", pady=12)
         ttk.Label(self, textvariable=self.status, wraplength=800).pack(
             anchor="w", fill="x", pady=(8, 0)
         )
@@ -154,6 +166,11 @@ class OntologyWindow(ttk.Frame):
         model = self.model.get().strip()
         if not model:
             self.status.set("Completează modelul.")
+            return
+
+        engine = self.reasoner.get()
+        if engine not in ENGINES:
+            self.status.set("Alege motorul de verificare logică.")
             return
 
         try:
@@ -190,7 +207,10 @@ class OntologyWindow(ttk.Frame):
         self.generating = True
         self.generate_button.configure(state="disabled")
         self.status.set("Se generează grafurile candidate…")
-        Thread(target=self._generate, args=args, daemon=True).start()
+        Thread(
+            target=self._generate, args=args,
+            kwargs={"engine": engine}, daemon=True,
+        ).start()
         self.poll_id = self.after(80, self._poll)
 
     def _generate(
@@ -201,6 +221,8 @@ class OntologyWindow(ttk.Frame):
             model: str,
             batch_size: int,
             context: SessionContext | None = None,
+            *,
+            engine: str = "hermit",
     ) -> None:
         try:
             session = (
@@ -221,7 +243,7 @@ class OntologyWindow(ttk.Frame):
             if rdf_format is None:
                 raise ValueError("Alege o ontologie RDF/XML, Turtle sau N-Triples.")
 
-            ontology_source = read_ontology_source(ontology_path, rdf_format=rdf_format)
+            ontology_source = load_ontology_source(ontology_path, rdf_format=rdf_format)
 
             prefix, _, client_type = PROVIDERS[provider]
             client = client_type(api_key=os.getenv(f"{prefix}_API_KEY", ""), model=model)
@@ -232,6 +254,7 @@ class OntologyWindow(ttk.Frame):
                 batch_size=batch_size,
                 context=context,
             )
+            reference = None
             while not self.stop.is_set():
                 report = next(reports, None)
                 if report is None:
@@ -239,6 +262,21 @@ class OntologyWindow(ttk.Frame):
                 frames = build_review_frames(
                     session, report, review_ontology=review_ontology
                 )
+                checked_frames = []
+                for index, frame in enumerate(frames, start=1):
+                    self.events.put((
+                        "progress",
+                        f"Se verifică logic graful {index}/{len(frames)} "
+                        f"cu {engine}…",
+                    ))
+                    check = verify_candidate(
+                        ontology_source, frame.graph,
+                        engine=engine, reference=reference,
+                    )
+                    reference = check["reference"]
+                    report["graphs"][frame.analysis_id]["reasoning"] = check
+                    checked_frames.append(replace(frame, reasoning=check))
+                frames = checked_frames
                 self.events.put((
                     "batch",
                     (frames, report, ontology_source),
@@ -284,6 +322,11 @@ class OntologyWindow(ttk.Frame):
             self.poll_id = self.after(80, self._poll)
             return
 
+        if kind == "progress":
+            self.status.set(payload)
+            self.poll_id = self.after(80, self._poll)
+            return
+
         if kind == "batch":
             frames, report, ontology_source = payload
             self._record_report(report, ontology_source)
@@ -293,7 +336,7 @@ class OntologyWindow(ttk.Frame):
                 if review is not None:
                     review.destroy()
                 self.review = OntologyReview(
-                    self.review_tab, frames
+                    self.review_tab, frames, ontology_source=ontology_source
                 )
                 self.review.pack(fill="both", expand=True)
                 self.tabs.tab(self.review_tab, state="normal")
@@ -306,6 +349,7 @@ class OntologyWindow(ttk.Frame):
             self.status.set(
                 f"{self.received} grafuri disponibile după "
                 f"{self.received_groups} grupuri."
+                + " Verificările logice sunt disponibile în revizie."
                 + self._context_status()
             )
             self.poll_id = self.after(80, self._poll)
@@ -322,7 +366,8 @@ class OntologyWindow(ttk.Frame):
         else:
             message = (
                 f"Generare finalizată. "
-                f"{self.received} grafuri disponibile."
+                f"{self.received} grafuri disponibile. "
+                "Consultă verificările logice înainte de revizuire."
             )
 
         self.status.set(message + self._context_status())

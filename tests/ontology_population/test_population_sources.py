@@ -112,6 +112,7 @@ class PopulationSourcesTest(unittest.TestCase):
         self.requests.append(payload)
 
         appearances = []
+        identity_appearances = []
 
         for entry in payload["observations"]:
             for entity in entry["observation"]["entities"]:
@@ -144,6 +145,27 @@ class PopulationSourcesTest(unittest.TestCase):
                     "characteristics": characteristics,
                 })
 
+                identity_appearances.append({
+                    "occurrence_iri": reference["occurrence_iri"],
+                    "entity_kind": None,
+                    "entity_kind_reason": (
+                        "Natura entității nu este evaluată "
+                        "de acest răspuns simulat."
+                    ),
+                    "tracking_unit": (
+                        "Entitatea indicată de apariția sursă."
+                    ),
+                    "granularity": "Granularitate neclarificată.",
+                    "ontology_reference_iris": [],
+                    "identity_conditions": [],
+                    "compatible_changes": [],
+                    "identity_boundaries": [],
+                    "unresolved_questions": [
+                        "Criteriul de identitate nu este stabilit."
+                    ],
+                    "uncertain": True,
+                })
+
         document = {
             "graphs": {
                 "@graph": [
@@ -157,6 +179,10 @@ class PopulationSourcesTest(unittest.TestCase):
             "characteristic_selection": {
                 "status": "proposal",
                 "appearances": appearances,
+            },
+            "identity_analysis": {
+                "status": "proposal",
+                "appearances": identity_appearances,
             },
         }
 
@@ -210,6 +236,10 @@ class PopulationSourcesTest(unittest.TestCase):
 
         result = self.populate([first, second])
 
+        aliases = json.loads(
+            result.context_provenance["reference_aliases_json"]
+        )
+
         self.assertEqual(1, self.client.generate.call_count)
         self.assertEqual(2, len(result.graphs))
 
@@ -227,11 +257,17 @@ class PopulationSourcesTest(unittest.TestCase):
         )
         self.assertEqual(
             list(first.characteristic_iris_by_source_id["e1"]),
-            first_refs["characteristic_iris"],
+            [
+                aliases.get(iri, iri)
+                for iri in first_refs["characteristic_iris"]
+            ],
         )
         self.assertEqual(
             list(second.characteristic_iris_by_source_id["e1"]),
-            second_refs["characteristic_iris"],
+            [
+                aliases.get(iri, iri)
+                for iri in second_refs["characteristic_iris"]
+            ],
         )
         self.assertNotEqual(
             first_refs["occurrence_iri"],
