@@ -13,6 +13,15 @@ class OntologySource:
     graph: Graph
     rdf_format: str
     source_sha256: str
+    resolved_graph: Graph | None = None
+    closure_sha256: str | None = None
+    imports_manifest: tuple[dict, ...] = ()
+
+    @property
+    def effective_graph(self) -> Graph:
+        if self.resolved_graph is None:
+            return self.graph
+        return self.resolved_graph
 
 
 def read_ontology_source(

@@ -5,7 +5,7 @@ import json
 from session_context.characteristics.selection import CharacteristicSelectionProposal
 from session_context.identity.analysis import IdentityAnalysisProposal
 
-PROMPT_VERSION = "populate-v7-identity-analysis"
+PROMPT_VERSION = "populate-v9-reference-aliases"
 
 SYSTEM_PROMPT = """
 SARCINĂ
@@ -23,7 +23,8 @@ Contextul poate sprijini interpretarea și examinarea alternativelor.
 Nu copia în observația curentă valori prezente numai în alte cadre.
 Ordinea cadrelor și momentul analizei nu demonstrează continuitatea.
 
-session_context.observations_turtle conține observațiile sesiunii.
+session_context.observations_turtle conține observațiile din afara grupului curent.
+Observațiile grupului curent sunt furnizate separat, în observations.
 session_context.identities_turtle conține asocieri și decizii înregistrate.
 O decizie unresolved nu confirmă identitatea.
 Păstrează distincția dintre asocierile înregistrate și dovezile vizuale
@@ -53,6 +54,12 @@ scurtă, în limba observației, cu underscore și numerotare de la 01.
 Păstrează detaliile descriptive în observațiile sursă.
 
 source_references_by_source_id conține identificatorii observațiilor.
+Referințele sursă pot fi reprezentate prin identificatori URN scurți.
+Sunt valabili numai în cererea curentă și identifică aceleași surse
+în observations și în grafurile contextului.
+Copiază-i exact în câmpurile de referință cerute.
+Aplicația restaurează local IRI-urile originale.
+Nu deduce informații din numărul identificatorului.
 occurrence_iri identifică apariția observată.
 characteristic_iris are aceeași ordine ca characteristics.
 Aceste IRI-uri și nodurile de urmărire a identității nu sunt
@@ -93,7 +100,7 @@ Pentru caracteristicile selectate precizează meaning și o țintă clarificată
 Rezultatul selecției are întotdeauna statutul proposal.
 
 ANALIZA IDENTITĂȚII
-Acoperă exact aparițiile grupului curent, folosind occurrence_iri originale.
+Acoperă exact aparițiile grupului curent, folosind occurrence_iri furnizate.
 Pentru fiecare apariție explică natura propusă a entității, unitatea urmărită
 și granularitatea. Distinge, când este relevant, obiectul, materia,
 porțiunea de materie, partea, rolul, starea, tipul abstract și manifestarea
@@ -114,7 +121,7 @@ Pentru fiecare condiție:
 - pentru ontology_text citează un fragment existent, cu subiectul,
   proprietatea și limba exacte; folosește null pentru text fără limbă;
 - pentru model_hypothesis setează uncertain=true;
-- indică observațiile relevante prin IRI-uri originale;
+- indică observațiile relevante prin identificatorii furnizați;
 - precizează dovezile care ar fi necesare examinării condiției.
 
 Existența unei observații citate nu demonstrează satisfacerea condiției.
@@ -129,6 +136,17 @@ Când natura entității sau criteriul nu sunt stabilite, păstrează analiza
 nerezolvată și explică întrebările deschise. Sunt permise liste goale de
 condiții; nu completa lipsurile cu reguli pretins certe.
 Rezultatul analizei are întotdeauna statutul proposal.
+
+CONCIZIE
+Păstrează toate aparițiile, caracteristicile și câmpurile cerute.
+Formulează reason și entity_kind_reason într-o propoziție scurtă.
+Pentru condiții, separă descrierea, justificarea și dovezile necesare;
+nu repeta aceeași explicație în fiecare câmp.
+Include condiții distincte și susținute, fără reformulări redundante.
+Citează fragmentele strict necesare, fără a le modifica sensul.
+Nu adăuga ipoteze doar pentru a umple listele; când analiza rămâne
+nerezolvată, păstrează listele permise goale și explică ce lipsește.
+Nu elimina incertitudini sau dovezi pentru a scurta răspunsul.
 
 FORMAT
 Răspunde exclusiv cu un obiect JSON cu exact trei câmpuri:
@@ -147,6 +165,32 @@ identity_analysis respectă schema IDENTITY_ANALYSIS de mai jos.
 Nu include explicații în afara obiectului JSON.
 """.strip()
 
+def _prompt_schema(schema: dict) -> dict:
+    """Elimină titlurile descriptive, păstrând constrângerile."""
+    result = dict(schema)
+    result.pop("title", None)
+
+    for key in ("properties", "$defs"):
+        if key in result:
+            result[key] = {
+                name: _prompt_schema(value)
+                for name, value in result[key].items()
+            }
+
+    for key in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        if key in result:
+            result[key] = [
+                _prompt_schema(value)
+                for value in result[key]
+            ]
+
+    for key in ("items", "additionalProperties"):
+        if isinstance(result.get(key), dict):
+            result[key] = _prompt_schema(result[key])
+
+    return result
+
+
 for schema_name, proposal_model in (
     ("CHARACTERISTIC_SELECTION", CharacteristicSelectionProposal),
     ("IDENTITY_ANALYSIS", IdentityAnalysisProposal),
@@ -154,8 +198,9 @@ for schema_name, proposal_model in (
     SYSTEM_PROMPT += (
         f"\n\nSCHEMA {schema_name}\n"
         + json.dumps(
-            proposal_model.model_json_schema(),
+            _prompt_schema(proposal_model.model_json_schema()),
             ensure_ascii=False,
             sort_keys=True,
+            separators=(",", ":"),
         )
     )

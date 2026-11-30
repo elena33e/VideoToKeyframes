@@ -307,14 +307,49 @@ def _check_bound_observations(
                     )
 
 
-def _population_context(context: SessionContext) -> dict[str, str]:
-    """Pregătește contextul fără metadatele voluminoase ale cererilor VLM."""
+def _population_context(
+    context: SessionContext,
+    *,
+    current_analysis_ids: set[str],
+) -> dict[str, str]:
+    """Omite copia RDF a observațiilor deja trimise în JSON."""
+    source = context.observations
+
+    containment = {
+        CTX.observation,
+        CTX.entities,
+        CTX.characteristics,
+        CTX.relations,
+        CTX.actions,
+    }
+
+    excluded = {
+        subject
+        for analysis_id in current_analysis_ids
+        for subject in source.subjects(
+            CTX.analysisId, Literal(analysis_id)
+        )
+    }
+
+    pending = list(excluded)
+    while pending:
+        subject = pending.pop()
+
+        for predicate, value in source.predicate_objects(subject):
+            if predicate in containment and value not in excluded:
+                excluded.add(value)
+                pending.append(value)
+
     observations = Graph()
     observations.bind("obs", CTX)
 
-    for triple in context.observations:
-        if triple[1] not in {CTX.parameters, CTX.usage}:
-            observations.add(triple)
+    for subject, predicate, value in source:
+        if (
+            subject not in excluded
+            and value not in excluded
+            and predicate not in {CTX.parameters, CTX.usage}
+        ):
+            observations.add((subject, predicate, value))
 
     return {
         "session_id": context.session_id,
@@ -392,6 +427,168 @@ def _read_population_response(
     )
 
 
+def _prepare_reference_transport(
+    context_data: dict[str, str],
+    entries: list[dict[str, Any]],
+    ontology: Graph,
+) -> tuple[dict[str, str], list[dict[str, Any]], dict[str, str]]:
+    """Scurtează referințele sursă, păstrând textele și vocabularul."""
+    context_graphs = {
+        key: Graph().parse(data=context_data[key], format="turtle")
+        for key in ("observations_turtle", "identities_turtle")
+    }
+
+    ontology_iris = {
+        str(term)
+        for triple in ontology
+        for term in triple
+        if isinstance(term, URIRef)
+    }
+    source_iris = {
+        str(subject)
+        for graph in context_graphs.values()
+        for subject in graph.subjects()
+        if isinstance(subject, URIRef)
+    }
+
+    for entry in entries:
+        for reference in entry["source_references_by_source_id"].values():
+            source_iris.add(reference["occurrence_iri"])
+            source_iris.update(reference["characteristic_iris"])
+
+    source_iris -= ontology_iris
+
+    occupied = ontology_iris | source_iris
+    occupied.update(
+        str(term)
+        for graph in context_graphs.values()
+        for triple in graph
+        for term in triple
+        if isinstance(term, URIRef)
+    )
+    occupied.update(
+        iri
+        for entry in entries
+        for iri in (
+            entry["graph_iri"],
+            entry["instance_iri_prefix"],
+            *entry["entity_iris_by_source_id"].values(),
+        )
+    )
+
+    number = 0
+    namespace = f"urn:ref{number}:"
+
+    while any(iri.startswith(namespace) for iri in occupied):
+        number += 1
+        namespace = f"urn:ref{number}:"
+
+    forward = {
+        iri: f"{namespace}{index}"
+        for index, iri in enumerate(sorted(source_iris), start=1)
+    }
+    reverse = {alias: iri for iri, alias in forward.items()}
+
+    wire_entries = []
+    for entry in entries:
+        wire_entries.append({
+            **entry,
+            "source_references_by_source_id": {
+                source_id: {
+                    "occurrence_iri": forward.get(
+                        reference["occurrence_iri"],
+                        reference["occurrence_iri"],
+                    ),
+                    "characteristic_iris": [
+                        forward.get(iri, iri)
+                        for iri in reference["characteristic_iris"]
+                    ],
+                }
+                for source_id, reference in
+                entry["source_references_by_source_id"].items()
+            },
+        })
+
+    wire_context = dict(context_data)
+
+    for key, graph in context_graphs.items():
+        compact = Graph()
+
+        for prefix, uri in graph.namespaces():
+            compact.bind(prefix, uri)
+
+        for triple in graph:
+            compact.add(tuple(
+                URIRef(forward[str(term)])
+                if isinstance(term, URIRef) and str(term) in forward
+                else term
+                for term in triple
+            ))
+
+        wire_context[key] = compact.serialize(format="turtle")
+
+    return wire_context, wire_entries, reverse
+
+
+def _restore_reference_transport(
+    text: str,
+    aliases: dict[str, str],
+) -> str:
+    """Restaurează câmpurile de referință, păstrând textele originale."""
+    try:
+        document = json.loads(
+            text,
+            object_pairs_hook=_unique_json_members,
+            parse_constant=_reject_json_constant,
+        )
+    except ValueError as exc:
+        raise PopulationError(
+            f"Modelul a returnat JSON nevalid. {exc}"
+        ) from exc
+
+    def restore(value: Any) -> Any:
+        if isinstance(value, list):
+            return [restore(item) for item in value]
+
+        if not isinstance(value, dict):
+            return value
+
+        result = {}
+
+        for key, item in value.items():
+            if key in {"occurrence_iri", "source_characteristic_iri"}:
+                result[key] = (
+                    aliases.get(item, item)
+                    if isinstance(item, str)
+                    else item
+                )
+
+            elif key == "relevant_observation_iris" and isinstance(item, list):
+                result[key] = [
+                    aliases.get(iri, iri)
+                    if isinstance(iri, str)
+                    else iri
+                    for iri in item
+                ]
+
+            else:
+                result[key] = restore(item)
+
+        return result
+
+    if isinstance(document, dict):
+        for key in ("characteristic_selection", "identity_analysis"):
+            if key in document:
+                document[key] = restore(document[key])
+
+    return json.dumps(
+        document,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    )
+
+
 def populate_batch(
     observations: list[PopulationObservation],
     *,
@@ -445,7 +642,10 @@ def populate_batch(
         data=ontology_turtle,
         format="turtle",
     )
-    context_data = _population_context(context)
+    context_data = _population_context(
+        context,
+        current_analysis_ids=set(analysis_ids),
+    )
 
     run_iri = f"{POPULATION_BASE_IRI}{uuid4().hex}:"
     entries = []
@@ -475,18 +675,28 @@ def populate_batch(
             "observation": observation,
         })
 
+    wire_context, wire_entries, reference_aliases = (
+        _prepare_reference_transport(
+            context_data,
+            entries,
+            ontology,
+        )
+    )
+
     response = client.generate(
         system_prompt=SYSTEM_PROMPT,
         ontology_turtle=ontology_turtle,
         user_prompt=json.dumps(
             {
-                "session_context": context_data,
-                "observations": entries,
+                "session_context": wire_context,
+                "observations": wire_entries,
             },
             ensure_ascii=False,
             allow_nan=False,
+            separators=(",", ":"),
         ),
     )
+
     expected_occurrences = {
         reference["occurrence_iri"]
         for entry in entries
@@ -496,7 +706,10 @@ def populate_batch(
     }
 
     parsed = _read_population_response(
-        response.text,
+        _restore_reference_transport(
+            response.text,
+            reference_aliases,
+        ),
         expected_graphs={
             entry["graph_iri"]
             for entry in entries
@@ -556,10 +769,16 @@ def populate_batch(
             "session_id": context.session_id,
             "observations_sha256": context.source_sha256,
             "observations_turtle_sha256": sha256(
-                context_data["observations_turtle"].encode("utf-8")
+                wire_context["observations_turtle"].encode("utf-8")
             ).hexdigest(),
             "identities_turtle_sha256": sha256(
-                context_data["identities_turtle"].encode("utf-8")
+                wire_context["identities_turtle"].encode("utf-8")
             ).hexdigest(),
+            "reference_aliases_json": json.dumps(
+                reference_aliases,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
         },
     )

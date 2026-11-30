@@ -15,7 +15,8 @@ from ontology.catalog import (
     SYNONYM_PREDICATES,
 )
 
-from .reader import OntologySource, read_ontology_source
+from .reader import OntologySource
+from ontology.loader import load_ontology_source
 
 
 EXTRACTION_VERSION = "rdf-vocabulary-v2"
@@ -152,6 +153,8 @@ def _stable_turtle(graph: Graph, namespace: str) -> str:
 def extract_ontology_context(
     graph: Graph,
     namespace: str,
+    *,
+    imports_loaded: bool = False,
 ) -> OntologyContext:
     """Pregătește vocabularul domeniului pentru interpretarea imaginilor.
 
@@ -297,7 +300,7 @@ def extract_ontology_context(
 
     warnings = []
 
-    if imports:
+    if imports and not imports_loaded:
         warnings.append(
             "Importurile declarate nu au fost încărcate de modul."
         )
@@ -352,6 +355,8 @@ def extract_ontology_context(
                 turtle.encode("utf-8")
             ).hexdigest(),
             "warnings": warnings,
+
+
         },
     )
 
@@ -390,7 +395,7 @@ def build_ontology_context_with_source(
             "Folosește RDF/XML, Turtle sau N-Triples."
         )
 
-    loaded = read_ontology_source(
+    loaded = load_ontology_source(
         source,
         rdf_format=selected_format,
         cached_source=cached_source,
@@ -415,8 +420,9 @@ def build_context_from_source(
         )
 
     result = extract_ontology_context(
-        loaded.graph,
+        loaded.effective_graph,
         namespace,
+        imports_loaded=loaded.resolved_graph is not None,
     )
 
     return OntologyContext(
@@ -426,5 +432,7 @@ def build_context_from_source(
             "source_path": str(loaded.path),
             "source_sha256": loaded.source_sha256,
             "rdf_format": loaded.rdf_format,
+            "ontology_closure_sha256": loaded.closure_sha256,
+            "ontology_imports": list(loaded.imports_manifest),
         },
     )

@@ -16,7 +16,7 @@ from rdflib.compare import isomorphic
 from unicodedata import normalize
 from pydantic import TypeAdapter
 
-from ontology.reader import read_ontology_source
+from ontology.loader import load_ontology_source
 from session_context.identity.evaluation import (
     identity_evaluation_is_current,
     record_frame_identity_evaluation,
@@ -955,7 +955,7 @@ def main():
         document = json.loads(source.read_text(encoding="utf-8-sig"))
         context = build_session_context(document)
 
-        ontology_source = read_ontology_source(
+        ontology_source = load_ontology_source(
             args.ontology,
             rdf_format=args.ontology_format,
         )

@@ -120,8 +120,35 @@ class OpenAIClient(GenerationStrategy):
 
         finish_reason = choice.get("finish_reason")
         if finish_reason != "stop":
+            usage = body.get("usage")
+            usage = usage if isinstance(usage, dict) else {}
+
+            completion_details = usage.get("completion_tokens_details")
+            completion_details = (
+                completion_details
+                if isinstance(completion_details, dict)
+                else {}
+            )
+
+            counters = {
+                "prompt_tokens": usage.get("prompt_tokens"),
+                "completion_tokens": usage.get("completion_tokens"),
+                "reasoning_tokens": completion_details.get("reasoning_tokens"),
+            }
+            summary = ", ".join(
+                f"{name}={value}"
+                for name, value in counters.items()
+                if type(value) is int
+            )
+            suffix = f" {summary}." if summary else ""
+
             raise GenerationError(
                 f"Răspuns OpenAI incomplet: finish_reason={finish_reason!r}."
+                + suffix,
+                usage=usage,
+                finish_reason=finish_reason,
+                message_id=body.get("id"),
+                model=body.get("model"),
             )
 
         text = message.get("content")

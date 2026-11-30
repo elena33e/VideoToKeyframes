@@ -146,6 +146,8 @@ def iter_population_reports(
         )
         report: dict[str, Any] = {
             "ontology_source_sha256": ontology_source.source_sha256,
+            "ontology_closure_sha256": ontology_source.closure_sha256,
+            "ontology_imports": list(ontology_source.imports_manifest),
             "provider": provider,
             "requested_model": requested_model,
             "sources": {

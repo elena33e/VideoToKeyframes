@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from rdflib.util import guess_format
 
-from ontology.reader import read_ontology_source
+from ontology.loader import load_ontology_source
 from ontology_population.strategies.claude import ClaudeClient
 from ontology_population.config import (
     DEFAULT_CLAUDE_MODEL,
@@ -64,7 +64,7 @@ def main() -> None:
 
         session = json.loads(args.session.read_text(encoding="utf-8-sig"))
 
-        ontology_source = read_ontology_source(args.ontology, rdf_format=rdf_format)
+        ontology_source = load_ontology_source(args.ontology, rdf_format=rdf_format)
 
         report = next(iter_population_reports(
             session,

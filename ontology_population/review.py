@@ -9,7 +9,8 @@ from rdflib import Dataset, Graph, OWL, RDF, URIRef
 from rdflib.util import guess_format
 from rdflib.term import Node
 
-from ontology.reader import OntologySource, read_ontology_source
+from ontology.reader import OntologySource
+from ontology.loader import load_ontology_source
 
 from .validation import validate_candidate
 import unicodedata
@@ -37,6 +38,7 @@ class ReviewFrame:
     ontology_classes: tuple[OntologyConcept, ...] = ()
     characteristic_selection: dict[str, Any] | None = None
     identity_analysis: dict[str, Any] | None = None
+    reasoning: dict[str, Any] | None = None
 
 @dataclass(frozen=True)
 class ReviewOntology:
@@ -44,6 +46,7 @@ class ReviewOntology:
     classes: tuple[OntologyConcept, ...]
     iris: frozenset[URIRef]
     named_individuals: frozenset[Node]
+    closure_sha256: str | None = None
 
 
 def prepare_review_ontology(source: OntologySource) -> ReviewOntology:
@@ -55,12 +58,13 @@ def prepare_review_ontology(source: OntologySource) -> ReviewOntology:
             if ConceptKind.CLASS in concept.kinds
         ),
         iris=frozenset(
-            term for triple in source.graph for term in triple
+            term for triple in source.effective_graph for term in triple
             if isinstance(term, URIRef)
         ),
         named_individuals=frozenset(
-            source.graph.subjects(RDF.type, OWL.NamedIndividual)
+            source.effective_graph.subjects(RDF.type, OWL.NamedIndividual)
         ),
+        closure_sha256=source.closure_sha256,
     )
 
 
@@ -78,7 +82,7 @@ def load_review_frames(
         rdf_format = guess_format(ontology_path.name)
         if rdf_format is None:
             raise ValueError("Formatul ontologiei nu poate fi dedus din extensie.")
-        source = read_ontology_source(ontology_path, rdf_format=rdf_format)
+        source = load_ontology_source(ontology_path, rdf_format=rdf_format)
         review_ontology = prepare_review_ontology(source)
 
     return build_review_frames(session, report, review_ontology=review_ontology)
@@ -96,10 +100,23 @@ def build_review_frames(
             raise ValueError("Raportul de revizie aparține altei sesiuni.")
 
     if (
-            review_ontology is not None
-            and review_ontology.source_sha256 != report["ontology_source_sha256"]
+        review_ontology is not None
+        and review_ontology.source_sha256
+        != report["ontology_source_sha256"]
     ):
-        raise ValueError("Ontologia aleasă diferă de cea folosită la populare.")
+        raise ValueError(
+            "Ontologia aleasă diferă de cea folosită la populare."
+        )
+
+    if (
+            review_ontology is not None
+            and report.get("ontology_closure_sha256") is not None
+            and report["ontology_closure_sha256"]
+            != review_ontology.closure_sha256
+    ):
+        raise ValueError(
+            "Importurile diferă de cele folosite la populare."
+        )
 
     ontology_classes = review_ontology.classes if review_ontology is not None else ()
 
@@ -132,6 +149,7 @@ def build_review_frames(
         for key in (
             "provider", "requested_model", "model", "prompt_version",
             "message_id", "ontology_turtle_sha256", "usage", "context_provenance",
+            "ontology_closure_sha256", "ontology_imports",
         )
         if key in report
     }
@@ -194,6 +212,7 @@ def build_review_frames(
             ontology_classes=ontology_classes,
             characteristic_selection=selection,
             identity_analysis=identity_analysis,
+            reasoning=candidate.get("reasoning"),
         ))
 
     return frames

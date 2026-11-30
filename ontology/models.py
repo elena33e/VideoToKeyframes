@@ -37,6 +37,7 @@ class OntologyCatalog:
     ontology_iris: list[str] = field(default_factory=list)
     imports: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    imports_loaded: bool = False
 
     def summary(self) -> dict:
         return {
@@ -54,6 +55,8 @@ class OntologyCatalog:
             "without_definitions": sum(
                 not concept.definitions for concept in self.concepts
             ),
-            "imports_not_loaded": len(self.imports),
+                        "imports_not_loaded": (
+                0 if self.imports_loaded else len(self.imports)
+            ),
             "warnings": list(self.warnings),
         }

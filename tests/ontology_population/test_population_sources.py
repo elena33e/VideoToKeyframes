@@ -236,6 +236,10 @@ class PopulationSourcesTest(unittest.TestCase):
 
         result = self.populate([first, second])
 
+        aliases = json.loads(
+            result.context_provenance["reference_aliases_json"]
+        )
+
         self.assertEqual(1, self.client.generate.call_count)
         self.assertEqual(2, len(result.graphs))
 
@@ -253,11 +257,17 @@ class PopulationSourcesTest(unittest.TestCase):
         )
         self.assertEqual(
             list(first.characteristic_iris_by_source_id["e1"]),
-            first_refs["characteristic_iris"],
+            [
+                aliases.get(iri, iri)
+                for iri in first_refs["characteristic_iris"]
+            ],
         )
         self.assertEqual(
             list(second.characteristic_iris_by_source_id["e1"]),
-            second_refs["characteristic_iris"],
+            [
+                aliases.get(iri, iri)
+                for iri in second_refs["characteristic_iris"]
+            ],
         )
         self.assertNotEqual(
             first_refs["occurrence_iri"],

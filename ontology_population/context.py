@@ -65,6 +65,15 @@ def record_population_report(
                 "Raportul aparține altei sesiuni."
             )
 
+        if (
+            report.get("ontology_closure_sha256") is not None
+            and report["ontology_closure_sha256"]
+            != ontology_source.closure_sha256
+        ):
+            raise ValueError(
+                "Importurile raportului diferă de cele încărcate."
+            )
+
         sources = _mapping(
             report["sources"],
             "Sursele raportului",
@@ -183,7 +192,7 @@ def record_population_report(
                     prepared,
                     proposal,
                     provenance=provenance,
-                    ontology=ontology_source.graph,
+                    ontology=ontology_source.effective_graph,
                 )
                 records[analysis_id] = record
                 prepared_records.add(record)
@@ -198,7 +207,7 @@ def record_population_report(
                     prepared,
                     identity_proposal,
                     provenance=provenance,
-                    ontology=ontology_source.graph,
+                    ontology=ontology_source.effective_graph,
                 )
                 prepared_records.add(record)
 

@@ -8,7 +8,22 @@ from typing import (
 
 
 class GenerationError(RuntimeError):
-    """Apelul a eșuat sau răspunsul furnizorului este incomplet."""
+    """Apel eșuat; păstrează statisticile disponibile ale furnizorului."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: dict[str, Any] | None = None,
+        finish_reason: str | None = None,
+        message_id: str | None = None,
+        model: str | None = None,
+    ):
+        super().__init__(message)
+        self.usage = dict(usage) if usage is not None else {}
+        self.finish_reason = finish_reason
+        self.message_id = message_id
+        self.model = model
 
 
 @dataclass(frozen=True)
