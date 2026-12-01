@@ -3,7 +3,6 @@
 import json
 import os
 import tkinter as tk
-from dataclasses import replace
 from pathlib import Path
 from queue import (
     Empty,
@@ -38,7 +37,8 @@ from ontology_population.review import (
 from ontology_population.session import iter_population_reports
 from ontology.reader import OntologySource
 from ontology.loader import load_ontology_source
-from reasoning.service import ENGINES, verify_candidate
+from reasoning.service import ENGINES
+from reasoning.cache import ReasoningCache
 from session_context.graph import snapshot_session_context
 from session_context.models import SessionContext
 from collections.abc import Callable
@@ -63,6 +63,7 @@ class OntologyWindow(ttk.Frame):
             on_population_report: Callable[
                                       [dict[str, Any], OntologySource], SessionContext
                                   ] | None = None,
+
     ) -> None:
         super().__init__(parent, padding=12)
         self.session_data = session_data
@@ -84,6 +85,7 @@ class OntologyWindow(ttk.Frame):
         self.on_population_report = on_population_report
         self.generating = False
         self.context_errors: list[str] = []
+        self.reasoning_cache = ReasoningCache()
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True)
@@ -154,7 +156,16 @@ class OntologyWindow(ttk.Frame):
         prefix, default_model, _ = PROVIDERS[self.provider.get()]
         self.model.set(os.getenv(f"{prefix}_MODEL") or default_model)
 
+    @property
+    def busy(self) -> bool:
+        return self.generating or (
+            self.review is not None and self.review.reasoning_busy
+        )
+
     def _start(self) -> None:
+        if self.busy:
+            self.status.set("Așteaptă finalizarea procesării curente.")
+            return
         source = self.session_data
         if source is None:
             session_path = self.session_path.get().strip()
@@ -254,33 +265,43 @@ class OntologyWindow(ttk.Frame):
                 batch_size=batch_size,
                 context=context,
             )
-            reference = None
+
             while not self.stop.is_set():
                 report = next(reports, None)
                 if report is None:
                     break
+
                 frames = build_review_frames(
                     session, report, review_ontology=review_ontology
                 )
-                checked_frames = []
-                for index, frame in enumerate(frames, start=1):
-                    self.events.put((
-                        "progress",
-                        f"Se verifică logic graful {index}/{len(frames)} "
-                        f"cu {engine}…",
-                    ))
-                    check = verify_candidate(
-                        ontology_source, frame.graph,
-                        engine=engine, reference=reference,
-                    )
-                    reference = check["reference"]
-                    report["graphs"][frame.analysis_id]["reasoning"] = check
-                    checked_frames.append(replace(frame, reasoning=check))
-                frames = checked_frames
+                # Interfața primește grafurile înainte de verificarea logică.
                 self.events.put((
                     "batch",
-                    (frames, report, ontology_source),
+                    (frames, report, ontology_source, engine),
                 ))
+
+                for index, frame in enumerate(frames, start=1):
+                    if self.stop.is_set():
+                        break
+
+                    self.events.put((
+                        "reasoning_started",
+                        (frame.analysis_id, index, len(frames), engine),
+                    ))
+                    try:
+                        check = self.reasoning_cache.verify(
+                            ontology_source,
+                            frame.graph,
+                            engine=engine,
+                        )
+                    except Exception as exc:
+                        result = (frame.analysis_id, None, str(exc))
+                    else:
+                        result = (frame.analysis_id, check, None)
+
+                    # Raportul publicat nu este modificat de lucrător.
+                    self.events.put(("reasoning_result", result))
+
         except Exception as exc:
             self.events.put(("error", str(exc)))
         else:
@@ -324,53 +345,76 @@ class OntologyWindow(ttk.Frame):
 
         if kind == "progress":
             self.status.set(payload)
-            self.poll_id = self.after(80, self._poll)
-            return
 
-        if kind == "batch":
-            frames, report, ontology_source = payload
+        elif kind == "batch":
+            frames, report, ontology_source, engine = payload
             self._record_report(report, ontology_source)
 
-            review = self.review
-            if self.received == 0 or review is None:
-                if review is not None:
-                    review.destroy()
+            if self.received == 0 or self.review is None:
+                if self.review is not None:
+                    self.review.destroy()
+
                 self.review = OntologyReview(
-                    self.review_tab, frames, ontology_source=ontology_source
+                    self.review_tab,
+                    frames,
+                    ontology_source=ontology_source,
+                    reasoning_cache=self.reasoning_cache,
                 )
+                self.review.reasoner.set(engine)
                 self.review.pack(fill="both", expand=True)
                 self.tabs.tab(self.review_tab, state="normal")
                 self.tabs.select(self.review_tab)
             else:
-                review.add_frames(frames)
+                self.review.add_frames(frames)
+
+            self.review.set_automatic_pending(
+                frame.analysis_id for frame in frames
+            )
 
             self.received_groups += 1
             self.received += len(frames)
             self.status.set(
-                f"{self.received} grafuri disponibile după "
-                f"{self.received_groups} grupuri."
-                + " Verificările logice sunt disponibile în revizie."
+                f"{self.received} grafuri disponibile. "
+                "Verificarea logică rulează în fundal."
                 + self._context_status()
             )
-            self.poll_id = self.after(80, self._poll)
+
+        elif kind == "reasoning_started":
+            analysis_id, index, total, engine = payload
+
+            if self.review is not None:
+                self.review.set_automatic_running(analysis_id)
+
+            self.status.set(
+                f"Se verifică logic graful {index}/{total} "
+                f"cu {engine}…" + self._context_status()
+            )
+
+        elif kind == "reasoning_result":
+            if self.review is not None:
+                self.review.accept_automatic_result(*payload)
+
+        elif kind in {"done", "error"}:
+            self.generating = False
+            self.generate_button.configure(state="normal")
+
+            if self.review is not None:
+                self.review.finish_automatic_checks()
+
+            if kind == "error":
+                message = (
+                    f"Generare oprită după {self.received} grafuri. {payload}"
+                )
+            else:
+                message = (
+                    f"Procesare încheiată. {self.received} grafuri disponibile. "
+                    "Consultă rezultatele verificării în revizie."
+                )
+
+            self.status.set(message + self._context_status())
             return
 
-        self.generating = False
-        self.generate_button.configure(state="normal")
-
-        if kind == "error":
-            message = (
-                f"Generare oprită după {self.received} grafuri. "
-                f"{payload}"
-            )
-        else:
-            message = (
-                f"Generare finalizată. "
-                f"{self.received} grafuri disponibile. "
-                "Consultă verificările logice înainte de revizuire."
-            )
-
-        self.status.set(message + self._context_status())
+        self.poll_id = self.after(80, self._poll)
 
     def close(self) -> None:
         if not self.winfo_exists():
@@ -378,10 +422,10 @@ class OntologyWindow(ttk.Frame):
 
         self.stop.set()
 
-        if self.generating:
+        if self.busy:
             self.status.set(
-                "Oprire solicitată. Așteaptă finalizarea grupului "
-                "curent, apoi închide din nou fereastra."
+                "Oprire solicitată. Așteaptă finalizarea operației "
+                "curente, apoi închide din nou fereastra."
             )
             return
 

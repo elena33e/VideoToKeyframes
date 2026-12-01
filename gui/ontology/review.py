@@ -37,7 +37,8 @@ from ontology_population.storage import save_review_report
 from ontology.models import OntologyConcept
 from ontology.loader import load_ontology_source
 from ontology.reader import OntologySource
-from reasoning import reasoning_state, verify_candidate
+from reasoning import reasoning_state
+from reasoning.cache import ReasoningCache
 from reasoning.service import ENGINES
 from ontology_population.review import (
     ReviewFrame,
@@ -131,8 +132,19 @@ def _source_text(observation: dict[str, Any]) -> str:
     lines.extend(hypotheses or ["Nicio ipoteză în observația sursă."])
     return "\n".join(lines)
 
-def _reasoning_description(check, graph, source=None) -> tuple[str, str, str]:
-    state = reasoning_state(check, graph, source=source)
+def _reasoning_description(
+    check,
+    graph,
+    source=None,
+    *,
+    candidate_sha256: str | None = None,
+) -> tuple[str, str, str]:
+    state = reasoning_state(
+        check,
+        graph,
+        source=source,
+        candidate_sha256=candidate_sha256,
+    )
     labels = {
         "not_checked": "Verificarea logică nu a fost rulată.",
         "stale": "Graful sau ontologia s-a schimbat. Este necesară reverificarea.",
@@ -153,6 +165,10 @@ def _reasoning_description(check, graph, source=None) -> tuple[str, str, str]:
         summary += f" Ontologia conține {len(unsatisfiable)} clase nesatisfiabile."
         colors[state] = "darkorange3"
     lines = [summary, "", f"Motor: {check.get('engine', 'necunoscut')}"]
+    if check.get("reused"):
+        lines.append(
+            "Rezultat reutilizat pentru aceleași date și configurație."
+        )
     if state == "stale":
         lines.append("Informațiile de mai jos descriu ultima versiune verificată.")
     names = {"consistent": "consistentă", "inconsistent": "inconsistentă", "error": "eroare tehnică"}
@@ -241,15 +257,25 @@ class ClassSearchDialog(simpledialog.Dialog):
 
 class OntologyReview(ttk.Frame):
     def __init__(
-        self, parent: tk.Misc, frames: list[ReviewFrame], *,
-        ontology_source: OntologySource | None = None,
+            self,
+            parent: tk.Misc,
+            frames: list[ReviewFrame],
+            *,
+            ontology_source: OntologySource | None = None,
+            reasoning_cache: ReasoningCache | None = None,
     ) -> None:
         super().__init__(parent, padding=12)
         self.ontology_source = ontology_source
-        self.reasoning_references: dict[str, dict] = {}
+        self.reasoning_cache = (
+            reasoning_cache
+            if reasoning_cache is not None
+            else ReasoningCache()
+        )
         self.reasoning_events = Queue()
         self.reasoning_poll_id = None
         self.checking_analysis_id = None
+        self.automatic_pending: set[str] = set()
+        self.automatic_active_id: str | None = None
         self.reasoning_errors: dict[str, str] = {}
         self.reasoner = tk.StringVar(master=self, value="hermit")
         self.frames: list[ReviewFrame] = []
@@ -371,10 +397,18 @@ class OntologyReview(ttk.Frame):
             state="readonly", width=10,
         ).pack(side="left", padx=6)
         self.recheck_button = ttk.Button(
-            logic_actions, text="Reverifică graful curent",
+            logic_actions,
+            text="Verifică graful curent",
             command=self._recheck_reasoning,
         )
         self.recheck_button.pack(side="left")
+
+        self.force_check_button = ttk.Button(
+            logic_actions,
+            text="Rulează din nou",
+            command=lambda: self._recheck_reasoning(force=True),
+        )
+        self.force_check_button.pack(side="left", padx=(6, 0))
         self.logic_text = ScrolledText(
             logic_panel, wrap="word", state="disabled", width=45,
         )
@@ -383,6 +417,57 @@ class OntologyReview(ttk.Frame):
         self.selector.bind("<<ComboboxSelected>>", self._show_frame)
         self.tree.bind("<<TreeviewSelect>>", self._show_individual)
         self.add_frames(frames)
+
+    @property
+    def reasoning_busy(self) -> bool:
+        return (
+            bool(self.automatic_pending)
+            or self.checking_analysis_id is not None
+        )
+
+    def set_automatic_pending(self, analysis_ids) -> None:
+        self.automatic_pending.update(
+            analysis_id
+            for analysis_id in analysis_ids
+            if analysis_id in self.revisions
+        )
+        self._refresh_reasoning()
+
+    def set_automatic_running(self, analysis_id: str) -> None:
+        if analysis_id in self.automatic_pending:
+            self.automatic_active_id = analysis_id
+
+        self._refresh_reasoning()
+
+    def _apply_check(self, analysis_id, check, error) -> None:
+        if analysis_id not in self.revisions:
+            return
+
+        if check is not None:
+            self.frames = [
+                replace(frame, reasoning=check)
+                if frame.analysis_id == analysis_id else frame
+                for frame in self.frames
+            ]
+            self.reasoning_errors.pop(analysis_id, None)
+        else:
+            self.reasoning_errors[analysis_id] = (
+                error or "Verificarea nu a putut fi efectuată."
+            )
+
+    def accept_automatic_result(self, analysis_id, check, error) -> None:
+        self.automatic_pending.discard(analysis_id)
+
+        if self.automatic_active_id == analysis_id:
+            self.automatic_active_id = None
+
+        self._apply_check(analysis_id, check, error)
+        self._refresh_reasoning()
+
+    def finish_automatic_checks(self) -> None:
+        self.automatic_pending.clear()
+        self.automatic_active_id = None
+        self._refresh_reasoning()
 
     def _save_review(self) -> None:
         default_dir = Path(__file__).resolve().parents[1] / "output" / "ontology_reviews"
@@ -425,14 +510,14 @@ class OntologyReview(ttk.Frame):
     def add_frames(self, frames: list[ReviewFrame]) -> None:
         first_load = not self.frames
         self.frames.extend(frames)
-        for frame in frames:
-            if isinstance(frame.reasoning, dict):
-                reference = frame.reasoning.get("reference")
-                engine = frame.reasoning.get("engine")
-                if isinstance(reference, dict) and engine in ENGINES:
-                    self.reasoning_references[engine] = reference
-                    if first_load:
+
+        if first_load:
+            for frame in frames:
+                if isinstance(frame.reasoning, dict):
+                    engine = frame.reasoning.get("engine")
+                    if engine in ENGINES:
                         self.reasoner.set(engine)
+                        break
         self.revisions.update({
             frame.analysis_id: GraphRevision(
                 frame.graph,
@@ -688,92 +773,140 @@ class OntologyReview(ttk.Frame):
     def _refresh_reasoning(self) -> None:
         if not self.frames or self.selector.current() < 0:
             self.recheck_button.configure(state="disabled")
+            self.force_check_button.configure(state="disabled")
             return
+
         frame = self.frames[self.selector.current()]
-        graph = self.revisions[frame.analysis_id].graph
+        revision = self.revisions[frame.analysis_id]
+
         summary, text, color = _reasoning_description(
-            frame.reasoning, graph, self.ontology_source
+            frame.reasoning,
+            revision.graph,
+            self.ontology_source,
+            candidate_sha256=revision.sha256,
         )
-        if frame.analysis_id == self.checking_analysis_id:
+
+        if frame.analysis_id in {
+            self.checking_analysis_id,
+            self.automatic_active_id,
+        }:
             summary, color = "Se verifică logic graful curent…", "gray40"
+
+        elif frame.analysis_id in self.automatic_pending:
+            summary, color = (
+                "Graful este în așteptarea verificării.",
+                "gray40",
+            )
+
         elif frame.analysis_id in self.reasoning_errors:
-            summary, color = "Reverificarea a eșuat tehnic.", "firebrick"
+            summary, color = "Verificarea a eșuat tehnic.", "firebrick"
             text = self.reasoning_errors[frame.analysis_id] + "\n\n" + text
+
         self.logic_status.configure(text=summary, foreground=color)
         self._set_text(self.logic_text, text)
-        self.recheck_button.configure(
-            state="normal" if self.ontology_source is not None
-            and self.checking_analysis_id is None else "disabled"
+
+        state = (
+            "normal"
+            if self.ontology_source is not None and not self.reasoning_busy
+            else "disabled"
         )
+        self.recheck_button.configure(state=state)
+        self.force_check_button.configure(state=state)
         self._update_frame_choices()
 
     def _update_frame_choices(self) -> None:
         selected = self.selector.current()
         labels = {
-            "consistent": "consistent", "inconsistent": "inconsistent",
-            "reference_inconsistent": "bază inconsistentă", "error": "eroare tehnică",
-            "stale": "de reverificat", "not_checked": "neverificat",
+            "consistent": "consistent",
+            "inconsistent": "inconsistent",
+            "reference_inconsistent": "bază inconsistentă",
+            "error": "eroare tehnică",
+            "stale": "de reverificat",
+            "not_checked": "neverificat",
         }
         values = []
+
         for index, frame in enumerate(self.frames, start=1):
-            state = reasoning_state(
-                frame.reasoning, self.revisions[frame.analysis_id].graph,
-                source=self.ontology_source,
-            )
+            if frame.analysis_id in {
+                self.checking_analysis_id,
+                self.automatic_active_id,
+            }:
+                label = "în verificare"
+
+            elif frame.analysis_id in self.automatic_pending:
+                label = "în așteptare"
+
+            elif frame.analysis_id in self.reasoning_errors:
+                label = "eroare tehnică"
+
+            else:
+                revision = self.revisions[frame.analysis_id]
+                state = reasoning_state(
+                    frame.reasoning,
+                    revision.graph,
+                    source=self.ontology_source,
+                    candidate_sha256=revision.sha256,
+                )
+                label = labels[state]
+
             name = frame.image_path.name if frame.image_path else frame.frame_id
-            values.append(f"{index}. {name} — {labels[state]}")
+            values.append(f"{index}. {name} — {label}")
+
         self.selector.configure(values=values)
+
         if 0 <= selected < len(self.frames):
             self.selector.current(selected)
 
-    def _recheck_reasoning(self) -> None:
-        if self.ontology_source is None or self.checking_analysis_id is not None:
+    def _recheck_reasoning(self, *, force: bool = False) -> None:
+        if self.ontology_source is None or self.reasoning_busy:
             return
+
         if not self.frames or self.selector.current() < 0:
             return
+
         frame = self.frames[self.selector.current()]
         revision = self.revisions[frame.analysis_id]
+
         graph = Graph(identifier=revision.graph.identifier)
         graph += revision.graph
         engine = self.reasoner.get()
-        reference = self.reasoning_references.get(engine)
-        if reference is not None and reference.get("status") == "error":
-            reference = None
+
         self.checking_analysis_id = frame.analysis_id
         self.reasoning_errors.pop(frame.analysis_id, None)
         self._refresh_reasoning()
+
         Thread(
             target=self._check_worker,
-            args=(frame.analysis_id, graph, engine, reference), daemon=True,
+            args=(frame.analysis_id, graph, engine, force),
+            daemon=True,
         ).start()
+
         self.reasoning_poll_id = self.after(80, self._poll_reasoning)
 
-    def _check_worker(self, analysis_id, graph, engine, reference) -> None:
+    def _check_worker(self, analysis_id, graph, engine, force=False) -> None:
         try:
-            check = verify_candidate(
-                self.ontology_source, graph, engine=engine, reference=reference
+            check = self.reasoning_cache.verify(
+                self.ontology_source,
+                graph,
+                engine=engine,
+                force=force,
             )
             self.reasoning_events.put((analysis_id, check, None))
+
         except Exception as exc:
             self.reasoning_events.put((analysis_id, None, str(exc)))
 
     def _poll_reasoning(self) -> None:
         self.reasoning_poll_id = None
+
         try:
             analysis_id, check, error = self.reasoning_events.get_nowait()
         except Empty:
             self.reasoning_poll_id = self.after(80, self._poll_reasoning)
             return
+
         self.checking_analysis_id = None
-        if check is not None:
-            self.frames = [
-                replace(frame, reasoning=check)
-                if frame.analysis_id == analysis_id else frame
-                for frame in self.frames
-            ]
-            self.reasoning_references[check["engine"]] = check["reference"]
-        else:
-            self.reasoning_errors[analysis_id] = error
+        self._apply_check(analysis_id, check, error)
         self._refresh_reasoning()
 
     def destroy(self) -> None:

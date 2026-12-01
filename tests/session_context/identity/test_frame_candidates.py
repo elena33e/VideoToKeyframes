@@ -11,10 +11,13 @@ from rdflib import (
 
 import tests.session_context.identity.test_session_identity as fixtures
 from session_context.identity.criteria import IdentityCriteria
-from session_context.identity.candidates import assess_frame_candidates
+from session_context.identity.candidates import (
+    assess_frame_candidates,
+    assess_identity_candidate,
+)
 from session_context.type_alignment import SessionTypeMapper
 from tests.ontology.test_ontology_alignment import make_source
-
+from unittest.mock import patch
 
 CTX = fixtures.CTX
 
@@ -221,7 +224,12 @@ class FrameCandidatesTest(unittest.TestCase):
                     self.assess(selected)
 
     def test_no_criteria_produces_no_pair_comparisons(self):
-        self.assertEqual({}, self.assess({}))
+        with patch.object(
+                self.mapper, "propose", wraps=self.mapper.propose
+        ) as propose:
+            self.assertEqual({}, self.assess({}))
+
+        propose.assert_not_called()
 
     def test_invalid_frame_selection_is_rejected(self):
         for reference, current in (
@@ -243,6 +251,69 @@ class FrameCandidatesTest(unittest.TestCase):
                             self.b: self.criteria,
                         },
                     )
+
+    def test_type_proposals_are_reused_without_losing_pair_results(self):
+        other_reference = self.add_occurrence(
+            "frame-1", "reference", "culoare", "roșu"
+        )
+        other_current = self.add_occurrence(
+            "frame-2", "current", "culoare", "albastru"
+        )
+        selected = {
+            self.b: self.criteria,
+            other_current: self.criteria,
+        }
+        references = sorted((self.a, other_reference), key=str)
+
+        # Rezultatele obținute prin evaluarea separată a fiecărei perechi.
+        expected = {
+            occurrence: tuple(
+                assess_identity_candidate(
+                    self.context,
+                    reference,
+                    occurrence,
+                    mapper=self.mapper,
+                    criteria=criteria,
+                    language="ro",
+                )
+                for reference in references
+            )
+            for occurrence, criteria in selected.items()
+        }
+
+        with patch.object(
+            self.mapper, "propose", wraps=self.mapper.propose
+        ) as propose:
+            actual = self.assess(selected)
+
+        self.assertEqual(expected, actual)
+        self.assertEqual(4, propose.call_count)
+        self.assertCountEqual(
+            (self.a, other_reference, self.b, other_current),
+            [call.args[1] for call in propose.call_args_list],
+        )
+
+    def test_proposals_are_recomputed_after_observation_changes(self):
+        with patch.object(
+            self.mapper, "propose", wraps=self.mapper.propose
+        ) as propose:
+            self.assess()
+
+            self.context.observations.set((
+                self.b,
+                RDFS.label,
+                Literal("nume nou necatalogat"),
+            ))
+
+            result = self.assess()
+
+        self.assertEqual(4, propose.call_count)
+
+        proposal = result[self.b][0].type_comparison.right
+        self.assertEqual(
+            "nume nou necatalogat", proposal.observed_name
+        )
+        self.assertEqual("unmapped", proposal.alignment.status)
 
 
 if __name__ == "__main__":

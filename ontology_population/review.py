@@ -20,7 +20,7 @@ from ontology.models import ConceptKind, OntologyConcept
 from session_context.characteristics.selection import CharacteristicSelectionProposal
 from session_context.identity.analysis import IdentityAnalysisProposal
 
-REVIEW_REPORT_VERSION = 1
+REVIEW_REPORT_VERSION = 2
 
 @dataclass(frozen=True)
 class ReviewFrame:
@@ -87,17 +87,81 @@ def load_review_frames(
 
     return build_review_frames(session, report, review_ontology=review_ontology)
 
+def _restore_reasoning(
+    document: dict | None,
+    references: dict[str, dict] | None,
+) -> dict | None:
+    """Reface structura utilizată în memorie, inclusiv pentru rapoarte vechi."""
+    if document is None:
+        return None
+    if not isinstance(document, dict):
+        raise ValueError(
+            "Rezultatul de reasoning trebuie să fie un obiect JSON."
+        )
+
+    check = dict(document)
+
+    # Rapoartele vechi conțin referința direct în rezultat.
+    if references is None:
+        return check
+
+    if "reference" in check or "reference_id" not in check:
+        raise ValueError(
+            "Rezultatul de reasoning din versiunea 2 "
+            "trebuie să folosească reference_id."
+        )
+
+    reference_id = check.pop("reference_id")
+
+    if reference_id is None:
+        check["reference"] = None
+    elif (
+        not isinstance(reference_id, str)
+        or reference_id not in references
+    ):
+        raise ValueError(
+            "Referință de reasoning inexistentă sau invalidă: "
+            f"{reference_id!r}."
+        )
+    else:
+        check["reference"] = references[reference_id]
+
+    return check
+
+
 def build_review_frames(
     session: dict[str, Any],
     report: dict[str, Any],
     *,
     review_ontology: ReviewOntology | None = None
 ) -> list[ReviewFrame]:
+    report_version = report.get("review_version")
+
     if "review_version" in report:
-        if report["review_version"] != REVIEW_REPORT_VERSION:
-            raise ValueError("Versiune necunoscută a raportului de revizie.")
+        if (
+                type(report_version) is not int
+                or report_version not in (1, REVIEW_REPORT_VERSION)
+        ):
+            raise ValueError(
+                "Versiune necunoscută a raportului de revizie."
+            )
         if report["session_id"] != session["session_id"]:
-            raise ValueError("Raportul de revizie aparține altei sesiuni.")
+            raise ValueError(
+                "Raportul de revizie aparține altei sesiuni."
+            )
+
+    references = None
+
+    if report_version == REVIEW_REPORT_VERSION:
+        references = report.get("reasoning_references")
+        if not isinstance(references, dict) or any(
+                not isinstance(key, str)
+                or not isinstance(value, dict)
+                for key, value in references.items()
+        ):
+            raise ValueError(
+                "Tabel invalid de referințe pentru reasoning."
+            )
 
     if (
         review_ontology is not None
@@ -212,7 +276,9 @@ def build_review_frames(
             ontology_classes=ontology_classes,
             characteristic_selection=selection,
             identity_analysis=identity_analysis,
-            reasoning=candidate.get("reasoning"),
+            reasoning=_restore_reasoning(
+                candidate.get("reasoning"), references
+            ),
         ))
 
     return frames

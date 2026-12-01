@@ -1,7 +1,12 @@
-"""Integrarea propunerilor în contextul activ al interfeței."""
+"""Integrarea propunerilor și livrarea progresivă a verificărilor logice.
+
+Generarea și reasonerul sunt simulate; evenimentele sunt consumate explicit,
+fără apeluri API sau rulări Java în aceste teste.
+"""
 
 import unittest
 import json
+from queue import Empty
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -27,7 +32,7 @@ from session_context.identity.models import (
     TrackedObject,
 )
 from workflow.jsonld import session_to_jsonld
-
+from copy import deepcopy
 
 class PopulationContextGUITest(unittest.TestCase):
     def setUp(self):
@@ -55,7 +60,15 @@ class PopulationContextGUITest(unittest.TestCase):
         self.window = self.app.ontology_window
         self.addCleanup(self.cleanup_window)
 
-    def fake_reasoner(self, source, candidate=None, *, engine, expected=None):
+    def fake_reasoner(
+            self,
+            source,
+            candidate=None,
+            *,
+            engine,
+            expected=None,
+            candidate_sha256=None,
+    ):
         status = self.reference_status if candidate is None else self.candidate_status
         return {
             "run_id": f"test-{self.reasoner_mock.call_count}",
@@ -71,6 +84,12 @@ class PopulationContextGUITest(unittest.TestCase):
         }
 
     def cleanup_window(self):
+        if not self.window.winfo_exists():
+            return
+        if self.window.review is not None:
+            self.window.review.finish_automatic_checks()
+            # Firele pentru verificările manuale sunt simulate în teste.
+            self.window.review.checking_analysis_id = None
         self.window.generating = False
         self.window.context_errors.clear()
         self.window.close()
@@ -108,6 +127,7 @@ class PopulationContextGUITest(unittest.TestCase):
         )
 
     def generate(self):
+        """Produce evenimentele fără a le aplica interfeței."""
         context = self.app._current_population_context()
         self.window.generating = True
 
@@ -131,24 +151,65 @@ class PopulationContextGUITest(unittest.TestCase):
             )
 
         events = []
-        while not self.window.events.empty():
-            event = self.window.events.get_nowait()
+        while True:
+            try:
+                event = self.window.events.get_nowait()
+            except Empty:
+                break
             if event[0] != "progress":
                 events.append(event)
-        self.assertEqual(2, len(events), events)
-        batch, done = events
-        self.assertEqual("batch", batch[0])
-        self.assertEqual("done", done[0])
 
-        self.window.events.put(batch)
-        self.window.events.put(done)
-        return batch[1][1]
+        batches = [event for event in events if event[0] == "batch"]
+        self.assertEqual(
+            1, len(batches),
+            "Generarea trebuie să publice un batch înainte de verificări. "
+            f"Evenimente primite: {events}",
+        )
+        self.assertEqual("batch", events[0][0])
+        self.assertEqual("done", events[-1][0])
+        self.generated_events = tuple(events)
+
+        for event in events:
+            self.window.events.put(event)
+
+        # Raportul publicat rămâne independent de rezultatele reasoningului.
+        return batches[0][1][1]
 
     def poll_once(self):
+        """Aplică exact un eveniment, fără pornirea buclei Tk."""
         if self.window.poll_id is not None:
             self.window.after_cancel(self.window.poll_id)
             self.window.poll_id = None
         self.window._poll()
+
+    def finish_generation(self):
+        while not self.window.events.empty():
+            self.poll_once()
+        self.assertFalse(self.window.generating)
+        if self.window.review is not None:
+            self.assertFalse(self.window.review.automatic_pending)
+            self.assertIsNone(self.window.review.automatic_active_id)
+
+    def checked_review(self):
+        self.generate()
+        self.finish_generation()
+        self.assertIsNotNone(self.window.review)
+        return self.window.review
+
+    def start_recheck(self, *, force=False):
+        review = self.window.review
+        with patch("gui.ontology.review.Thread") as thread:
+            review._recheck_reasoning(force=force)
+        thread.assert_called_once()
+        return thread.call_args.kwargs["args"]
+
+    def finish_recheck(self, args):
+        review = self.window.review
+        review._check_worker(*args)
+        if review.reasoning_poll_id is not None:
+            review.after_cancel(review.reasoning_poll_id)
+            review.reasoning_poll_id = None
+        review._poll_reasoning()
 
     def test_received_report_preserves_decisions_made_after_generation(self):
         observations = set(self.context.observations)
@@ -158,8 +219,7 @@ class PopulationContextGUITest(unittest.TestCase):
         self.confirm_identity(self.context)
         identities = set(self.context.identities)
 
-        self.poll_once()
-        self.poll_once()
+        self.finish_generation()
 
         self.assertIs(self.context, self.app.session_context)
         self.assertEqual(2, len(self.records(self.context)))
@@ -183,8 +243,7 @@ class PopulationContextGUITest(unittest.TestCase):
         )
 
         report = self.generate()
-        self.poll_once()
-        self.poll_once()
+        self.finish_generation()
 
         self.assertIs(replacement, self.app.session_context)
         self.assertEqual(set(), self.records(self.context))
@@ -219,8 +278,7 @@ class PopulationContextGUITest(unittest.TestCase):
         self.app.regenerate_var.set(True)
         self.base.run_description()
 
-        self.poll_once()
-        self.poll_once()
+        self.finish_generation()
 
         self.assertEqual(
             before,
@@ -266,60 +324,134 @@ class PopulationContextGUITest(unittest.TestCase):
 
         self.assertTrue(self.window.winfo_exists())
 
-        self.poll_once()
-        self.poll_once()
+        self.finish_generation()
         self.window.close()
 
         self.assertEqual(2, len(self.records(self.context)))
         self.assertTrue(self.app.session_context_dirty)
         self.assertFalse(self.window.winfo_exists())
 
-    def test_reasoning_runs_before_review_and_reuses_reference(self):
+    def test_graphs_are_published_before_reasoning_and_updated_afterwards(self):
+        original_run = self.fake_reasoner
+
+        def observe(
+            source,
+            candidate=None,
+            *,
+            engine,
+            expected=None,
+            candidate_sha256=None,
+        ):
+            with self.window.events.mutex:
+                kinds = [
+                    event[0]
+                    for event in self.window.events.queue
+                ]
+
+            self.assertTrue(kinds)
+            self.assertEqual("batch", kinds[0])
+
+            return original_run(
+                source,
+                candidate,
+                engine=engine,
+                expected=expected,
+                candidate_sha256=candidate_sha256,
+            )
+
+        self.reasoner_mock.side_effect = observe
         report = self.generate()
-        self.assertEqual(3, self.reasoner_mock.call_count)
-        checks = [item["reasoning"] for item in report["graphs"].values()]
-        self.assertEqual(["consistent", "consistent"], [item["status"] for item in checks])
-        self.assertIs(checks[0]["reference"], checks[1]["reference"])
         self.poll_once()
-        self.assertIn("consistent", self.window.review.logic_status.cget("text"))
+
+        review = self.window.review
+        self.assertIsNotNone(review)
+        self.assertEqual(2, len(review.frames))
+        self.assertTrue(all(frame.reasoning is None for frame in review.frames))
+        self.assertTrue(review.reasoning_busy)
+        self.assertIn("așteptarea", review.logic_status.cget("text"))
+
+        self.finish_generation()
+        checks = [frame.reasoning for frame in review.frames]
+        self.assertEqual(3, self.reasoner_mock.call_count)
+        self.assertEqual(
+            ["consistent", "consistent"],
+            [check["status"] for check in checks],
+        )
+        self.assertIs(checks[0]["reference"], checks[1]["reference"])
+        self.assertFalse(review.reasoning_busy)
+        self.assertTrue(all(
+            candidate.get("reasoning") is None
+            for candidate in report["graphs"].values()
+        ))
+
+    def test_automatic_results_are_applied_one_graph_at_a_time(self):
+        self.generate()
+        self.poll_once()  # batch
+        review = self.window.review
+        first_id, second_id = (frame.analysis_id for frame in review.frames)
+
+        self.poll_once()  # primul reasoning_started
+        self.assertEqual(first_id, review.automatic_active_id)
+        self.assertIn("Se verifică", review.logic_status.cget("text"))
+
+        self.poll_once()  # primul reasoning_result
+        self.assertEqual("consistent", review.frames[0].reasoning["status"])
+        self.assertIsNone(review.frames[1].reasoning)
+        self.assertEqual({second_id}, review.automatic_pending)
+        self.assertIsNone(review.automatic_active_id)
+        self.assertTrue(review.reasoning_busy)
+        self.finish_generation()
+
+    def test_manual_check_waits_for_automatic_checks(self):
+        self.generate()
+        self.poll_once()
+        review = self.window.review
+
+        self.assertEqual("disabled", str(review.recheck_button["state"]))
+        self.assertEqual("disabled", str(review.force_check_button["state"]))
+        with patch("gui.ontology.review.Thread") as thread:
+            review._recheck_reasoning(force=True)
+        thread.assert_not_called()
+
+        self.finish_generation()
+        self.assertEqual("normal", str(review.recheck_button["state"]))
+        self.assertEqual("normal", str(review.force_check_button["state"]))
 
     def test_inconsistent_candidate_is_visible_and_remains_a_proposal(self):
         self.candidate_status = "inconsistent"
         self.unsatisfiable_classes = ["https://example.test/population#Item"]
-        report = self.generate()
+        review = self.checked_review()
         self.assertTrue(all(
-            item["reasoning"]["status"] == "inconsistent"
-            for item in report["graphs"].values()
+            frame.reasoning["status"] == "inconsistent"
+            for frame in review.frames
         ))
-        self.poll_once()
-        self.assertIn("inconsistent", self.window.review.logic_status.cget("text"))
+        self.assertIn("inconsistent", review.logic_status.cget("text"))
         self.assertEqual(2, len(self.records(self.context)))
 
     def test_reference_error_is_not_a_logical_inconsistency(self):
         self.reference_status = "error"
-        report = self.generate()
-        self.assertEqual(1, self.reasoner_mock.call_count)
-        for item in report["graphs"].values():
-            self.assertEqual("error", item["reasoning"]["status"])
-            self.assertIsNone(item["reasoning"]["candidate"])
-        self.poll_once()
-        self.assertIn("eroare tehnică", self.window.review.logic_status.cget("text"))
+        review = self.checked_review()
+        self.assertEqual(
+            len(review.frames),
+            self.reasoner_mock.call_count,
+        )
+        for frame in review.frames:
+            self.assertEqual("error", frame.reasoning["status"])
+            self.assertIsNone(frame.reasoning["candidate"])
+        self.assertIn("eroare tehnică", review.logic_status.cget("text"))
 
     def test_inconsistent_reference_does_not_blame_candidate(self):
         self.reference_status = "inconsistent"
-        report = self.generate()
+        review = self.checked_review()
         self.assertEqual(1, self.reasoner_mock.call_count)
         self.assertTrue(all(
-            item["reasoning"]["status"] == "reference_inconsistent"
-            for item in report["graphs"].values()
+            frame.reasoning["status"] == "reference_inconsistent"
+            for frame in review.frames
         ))
-        self.poll_once()
-        self.assertIn("Ontologia de bază", self.window.review.logic_status.cget("text"))
+        self.assertIn("Ontologia de bază", review.logic_status.cget("text"))
 
     def test_edit_marks_check_stale_and_save_preserves_that_state(self):
-        self.generate()
-        self.poll_once()
-        review = self.window.review
+        review = self.checked_review()
         frame = review.frames[0]
         graph = review.revisions[frame.analysis_id].graph
         graph.add((URIRef("urn:test:edit"), RDF.type, URIRef("urn:test:Extra")))
@@ -331,41 +463,25 @@ class PopulationContextGUITest(unittest.TestCase):
         self.assertEqual("stale", data["graphs"][frame.analysis_id]["reasoning"]["state_at_save"])
 
     def test_edit_during_recheck_does_not_make_result_current(self):
-        self.generate()
-        self.poll_once()
-        review = self.window.review
+        review = self.checked_review()
         frame = review.frames[0]
         graph = review.revisions[frame.analysis_id].graph
-        with patch("gui.ontology.review.Thread") as thread:
-            review._recheck_reasoning()
-        snapshot_args = thread.call_args.kwargs["args"]
+        snapshot_args = self.start_recheck()
         graph.add((URIRef("urn:test:late-edit"), RDF.type, URIRef("urn:test:Extra")))
-        review._check_worker(*snapshot_args)
-        review.after_cancel(review.reasoning_poll_id)
-        review.reasoning_poll_id = None
-        review._poll_reasoning()
+        self.finish_recheck(snapshot_args)
         self.assertEqual("stale", reasoning_state(review.frames[0].reasoning, graph))
         self.assertIn("reverificarea", review.logic_status.cget("text"))
 
     def test_recheck_uses_edited_graph(self):
-        self.generate()
-        self.poll_once()
-        review = self.window.review
+        review = self.checked_review()
         graph = review.revisions[review.frames[0].analysis_id].graph
         graph.add((URIRef("urn:test:edit"), RDF.type, URIRef("urn:test:Extra")))
-        with patch("gui.ontology.review.Thread") as thread:
-            review._recheck_reasoning()
-        review._check_worker(*thread.call_args.kwargs["args"])
-        review.after_cancel(review.reasoning_poll_id)
-        review.reasoning_poll_id = None
-        review._poll_reasoning()
+        self.finish_recheck(self.start_recheck())
         self.assertEqual(graph_sha256(graph), review.frames[0].reasoning["candidate_sha256"])
         self.assertEqual("consistent", reasoning_state(review.frames[0].reasoning, graph))
 
     def test_ontology_change_is_preserved_as_stale_when_saving(self):
-        self.generate()
-        self.poll_once()
-        review = self.window.review
+        review = self.checked_review()
         changed = replace(review.ontology_source, closure_sha256="0" * 64)
         saved = self.base.folder / "changed-ontology-review.json"
         save_review_report(
@@ -378,35 +494,261 @@ class PopulationContextGUITest(unittest.TestCase):
         ))
 
     def test_saved_checks_can_be_reloaded(self):
-        self.generate()
-        self.poll_once()
-        review = self.window.review
+        review = self.checked_review()
+        reference = {
+            **review.frames[0].reasoning["reference"],
+            "unsatisfiable_classes": ["urn:test:Impossible"],
+            "inferred_triples": [{
+                "subject": "<urn:test:Entity>",
+                "predicate": RDF.type.n3(),
+                "object": "<urn:test:InferredType>",
+            }],
+        }
+
+        # Copii distincte, dar cu același conținut.
+        frames = [
+            replace(
+                frame,
+                reasoning={
+                    **frame.reasoning,
+                    "reference": deepcopy(reference),
+                },
+            )
+            for frame in review.frames
+        ]
+        before = deepcopy([frame.reasoning for frame in frames])
+
         saved = self.base.folder / "checked-review.json"
-        save_review_report(saved, review.frames, review.revisions)
-        frames = build_review_frames(
-            session_to_jsonld(self.app.session),
-            json.loads(saved.read_text(encoding="utf-8")),
+        save_review_report(saved, frames, review.revisions)
+        data = json.loads(saved.read_text(encoding="utf-8"))
+
+        self.assertEqual(2, data["review_version"])
+        self.assertEqual(1, len(data["reasoning_references"]))
+
+        for item in data["graphs"].values():
+            self.assertNotIn("reference", item["reasoning"])
+            self.assertIn(
+                item["reasoning"]["reference_id"],
+                data["reasoning_references"],
+            )
+
+        self.assertEqual(
+            before, [frame.reasoning for frame in frames]
         )
-        self.assertTrue(all(
-            reasoning_state(frame.reasoning, frame.graph) == "consistent"
-            for frame in frames
-        ))
+
+        saved_document = deepcopy(data)
+        restored = build_review_frames(
+            session_to_jsonld(self.app.session), data
+        )
+
+        self.assertEqual(saved_document, data)
+        self.assertEqual(len(frames), len(restored))
+
+        for expected, frame in zip(before, restored):
+            self.assertEqual(
+                {**expected, "state_at_save": "consistent"},
+                frame.reasoning,
+            )
+            self.assertEqual(
+                "consistent",
+                reasoning_state(frame.reasoning, frame.graph),
+            )
+
+        self.assertIs(
+            restored[0].reasoning["reference"],
+            restored[1].reasoning["reference"],
+        )
 
     def test_recheck_result_stays_with_its_frame_after_navigation(self):
+        review = self.checked_review()
+        second_check = review.frames[1].reasoning
+        args = self.start_recheck()
+        review.selector.current(1)
+        review._show_frame()
+        self.finish_recheck(args)
+        self.assertIs(second_check, review.frames[1].reasoning)
+        self.assertEqual(1, review.selector.current())
+
+
+    def test_recheck_reuses_result_and_force_executes_again(self):
+        review = self.checked_review()
+        calls_before = self.reasoner_mock.call_count
+        self.finish_recheck(self.start_recheck())
+
+        self.assertEqual(calls_before, self.reasoner_mock.call_count)
+        self.assertTrue(review.frames[0].reasoning["reused"])
+
+        self.finish_recheck(self.start_recheck(force=True))
+
+        self.assertEqual(calls_before + 2, self.reasoner_mock.call_count)
+        self.assertFalse(review.frames[0].reasoning["reused"])
+
+    def test_edit_before_automatic_result_remains_stale(self):
         self.generate()
         self.poll_once()
         review = self.window.review
-        second_check = review.frames[1].reasoning
-        with patch("gui.ontology.review.Thread") as thread:
-            review._recheck_reasoning()
-        review.selector.current(1)
-        review._show_frame()
-        review._check_worker(*thread.call_args.kwargs["args"])
-        review.after_cancel(review.reasoning_poll_id)
-        review.reasoning_poll_id = None
-        review._poll_reasoning()
-        self.assertIs(second_check, review.frames[1].reasoning)
-        self.assertEqual(1, review.selector.current())
+        frame = review.frames[0]
+        graph = review.revisions[frame.analysis_id].graph
+        graph.add((
+            URIRef("urn:test:edited-before-result"),
+            RDF.type,
+            URIRef("urn:test:Extra"),
+        ))
+
+        self.finish_generation()
+        self.assertEqual(
+            "stale", reasoning_state(review.frames[0].reasoning, graph)
+        )
+
+    def test_unexpected_reasoning_error_keeps_generated_graphs(self):
+        with patch.object(
+            self.window.reasoning_cache,
+            "verify",
+            side_effect=RuntimeError("Eroare de verificare simulată."),
+        ) as verify:
+            self.generate()
+
+        self.finish_generation()
+        review = self.window.review
+        self.assertEqual(2, len(review.frames))
+        self.assertEqual(2, verify.call_count)
+        self.assertTrue(all(frame.reasoning is None for frame in review.frames))
+        self.assertEqual(
+            {frame.analysis_id for frame in review.frames},
+            set(review.reasoning_errors),
+        )
+        self.assertIn("eșuat tehnic", review.logic_status.cget("text"))
+        self.assertIn("Procesare încheiată", self.window.status.get())
+
+    def test_stop_leaves_unchecked_graphs_available(self):
+        original_verify = self.window.reasoning_cache.verify
+
+        def verify_then_stop(*args, **kwargs):
+            check = original_verify(*args, **kwargs)
+            self.window.stop.set()
+            return check
+
+        with patch.object(
+            self.window.reasoning_cache,
+            "verify",
+            side_effect=verify_then_stop,
+        ):
+            self.generate()
+
+        self.finish_generation()
+        review = self.window.review
+        self.assertEqual(2, len(review.frames))
+        self.assertIsNotNone(review.frames[0].reasoning)
+        self.assertIsNone(review.frames[1].reasoning)
+        self.assertFalse(review.reasoning_busy)
+
+    def test_main_close_waits_for_manual_reasoning_after_generation(self):
+        self.checked_review()
+        self.assertFalse(self.window.generating)
+        args = self.start_recheck()
+        self.assertTrue(self.window.busy)
+
+        with (
+            patch.object(self.base.root, "destroy") as destroy,
+            patch("gui.workflow_app.messagebox.showinfo") as info,
+        ):
+            self.app._close()
+
+        destroy.assert_not_called()
+        info.assert_called_once()
+        self.finish_recheck(args)
+        self.assertFalse(self.window.busy)
+
+
+    def test_distinct_reference_results_are_preserved(self):
+        review = self.checked_review()
+        second = review.frames[1]
+        variants = (
+            ("rerun", {"run_id": "another-reference-run"}),
+            (
+                "environment",
+                {"environment": {"java_version": "other"}},
+            ),
+        )
+
+        for name, changes in variants:
+            with self.subTest(name=name):
+                reference = {
+                    **second.reasoning["reference"],
+                    **changes,
+                }
+                frames = list(review.frames)
+                frames[1] = replace(
+                    second,
+                    reasoning={
+                        **second.reasoning,
+                        "reference": reference,
+                    },
+                )
+
+                saved = self.base.folder / f"references-{name}.json"
+                save_review_report(saved, frames, review.revisions)
+                data = json.loads(saved.read_text(encoding="utf-8"))
+
+                self.assertEqual(
+                    2, len(data["reasoning_references"])
+                )
+
+                restored = build_review_frames(
+                    session_to_jsonld(self.app.session), data
+                )
+
+                for expected, frame in zip(frames, restored):
+                    self.assertEqual(
+                        expected.reasoning["reference"],
+                        frame.reasoning["reference"],
+                    )
+
+    def test_version_one_reasoning_report_still_loads(self):
+        review = self.checked_review()
+        saved = self.base.folder / "legacy-reasoning.json"
+        save_review_report(saved, review.frames, review.revisions)
+
+        legacy = json.loads(saved.read_text(encoding="utf-8"))
+        references = legacy.pop("reasoning_references")
+        legacy["review_version"] = 1
+
+        for item in legacy["graphs"].values():
+            check = item["reasoning"]
+            reference_id = check.pop("reference_id")
+            check["reference"] = deepcopy(references[reference_id])
+
+        before = deepcopy(legacy)
+        restored = build_review_frames(
+            session_to_jsonld(self.app.session), legacy
+        )
+
+        self.assertEqual(before, legacy)
+
+        for frame in restored:
+            self.assertEqual(
+                legacy["graphs"][frame.analysis_id]["reasoning"],
+                frame.reasoning,
+            )
+            self.assertEqual(
+                "consistent",
+                reasoning_state(frame.reasoning, frame.graph),
+            )
+
+    def test_missing_reasoning_reference_is_rejected(self):
+        review = self.checked_review()
+        saved = self.base.folder / "missing-reference.json"
+        save_review_report(saved, review.frames, review.revisions)
+
+        data = json.loads(saved.read_text(encoding="utf-8"))
+        data["reasoning_references"].clear()
+
+        with self.assertRaisesRegex(
+            ValueError, "Referință de reasoning"
+        ):
+            build_review_frames(
+                session_to_jsonld(self.app.session), data
+            )
 
 if __name__ == "__main__":
     unittest.main()

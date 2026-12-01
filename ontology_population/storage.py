@@ -11,7 +11,44 @@ from ontology.reader import OntologySource
 
 from .review import REVIEW_REPORT_VERSION, ReviewFrame
 from .revision import GraphRevision
+from hashlib import sha256
 
+def _pack_reasoning(
+    check: dict,
+    *,
+    references: dict[str, dict],
+    reference_ids: dict[int, str],
+) -> dict:
+    """Extrage referința comună fără modificarea rezultatului original."""
+    document = dict(check)
+    reference = document.pop("reference", None)
+    document["reference_id"] = None
+
+    if reference is None:
+        return document
+    if not isinstance(reference, dict):
+        raise ValueError(
+            "Referința de reasoning trebuie să fie un obiect JSON."
+        )
+
+    identity = id(reference)
+    reference_id = reference_ids.get(identity)
+
+    if reference_id is None:
+        payload = json.dumps(
+            reference,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+
+        reference_id = "ref-" + sha256(payload).hexdigest()
+        reference_ids[identity] = reference_id
+        references.setdefault(reference_id, reference)
+
+    document["reference_id"] = reference_id
+    return document
 
 def save_review_report(
     destination: Path,
@@ -27,6 +64,8 @@ def save_review_report(
     ontology_hash = frames[0].ontology_source_sha256
     sources = {}
     graphs = {}
+    reasoning_references = {}
+    reference_ids = {}
 
     for frame in frames:
         if (
@@ -38,7 +77,8 @@ def save_review_report(
             )
 
         analysis_id = frame.analysis_id
-        graph = revisions[analysis_id].graph
+        revision = revisions[analysis_id]
+        graph = revision.graph
 
         sources[analysis_id] = {
             "frame_id": frame.frame_id,
@@ -58,7 +98,12 @@ def save_review_report(
                 {
                     **frame.reasoning,
                     "state_at_save": (
-                        reasoning_state(frame.reasoning, graph, source=ontology_source)
+                        reasoning_state(
+                            frame.reasoning,
+                            graph,
+                            source=ontology_source,
+                            candidate_sha256=revision.sha256,
+                        )
                         if frame.reasoning.get("ontology_source_sha256")
                         == frame.ontology_source_sha256
                         else "stale"
@@ -69,6 +114,16 @@ def save_review_report(
             ),
         }
 
+        reasoning = graphs[analysis_id]["reasoning"]
+        if reasoning is not None:
+            graphs[analysis_id]["reasoning"] = _pack_reasoning(
+                reasoning,
+                references=reasoning_references,
+                reference_ids=reference_ids,
+            )
+
+
+
     revision_id = uuid4().hex
     report = {
         "review_version": REVIEW_REPORT_VERSION,
@@ -77,6 +132,7 @@ def save_review_report(
         "ontology_source_sha256": ontology_hash,
         "sources": sources,
         "graphs": graphs,
+        "reasoning_references": reasoning_references,
     }
 
     for key in ("ontology_closure_sha256", "ontology_imports"):
