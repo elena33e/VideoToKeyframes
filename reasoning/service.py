@@ -81,6 +81,7 @@ def run_reasoner(
     *,
     engine: str,
     expected: Graph | None = None,
+    candidate_sha256: str | None = None,
 ) -> dict:
     """Rulează un motor într-un World nou, fără modificarea intrărilor."""
     if engine not in ENGINES:
@@ -121,7 +122,11 @@ def run_reasoner(
 
     try:
         if candidate is not None:
-            result["candidate_sha256"] = graph_sha256(candidate)
+            result["candidate_sha256"] = (
+                candidate_sha256
+                if candidate_sha256 is not None
+                else graph_sha256(candidate)
+            )
 
         graph = _prepare_input(source, candidate)
         result["input_sha256"] = graph_sha256(graph)
@@ -277,10 +282,16 @@ def verify_candidate(
     *,
     engine: str = "hermit",
     reference: dict | None = None,
+    candidate_sha256: str | None = None,
 ) -> dict:
     """Verifică o propunere față de o referință a aceleiași ontologii."""
     if engine not in ENGINES:
         raise ValueError(f"Motor necunoscut: {engine}")
+    fingerprint = (
+        candidate_sha256
+        if candidate_sha256 is not None
+        else graph_sha256(candidate)
+    )
     if (
         reference is None
         or reference.get("engine") != engine
@@ -296,7 +307,7 @@ def verify_candidate(
         "engine": engine,
         "ontology_source_sha256": source.source_sha256,
         "ontology_closure_sha256": source.closure_sha256,
-        "candidate_sha256": graph_sha256(candidate),
+        "candidate_sha256": fingerprint,
         "reference": reference,
         "candidate": None,
         "status": "error",
@@ -313,7 +324,12 @@ def verify_candidate(
     if reference["status"] != "consistent":
         return check
 
-    result = run_reasoner(source, candidate, engine=engine)
+    result = run_reasoner(
+        source,
+        candidate,
+        engine=engine,
+        candidate_sha256=fingerprint,
+    )
     check["candidate"] = result
     check["status"] = result["status"]
     baseline = {
@@ -332,18 +348,33 @@ def reasoning_state(
     graph: Graph,
     *,
     source: OntologySource | None = None,
+    candidate_sha256: str | None = None,
 ) -> str:
-    """Rezultatul istoric devine neactual dacă se schimbă intrările."""
+    """Folosește opțional amprenta curentă furnizată de GraphRevision."""
     if not isinstance(check, dict) or check.get("check_version") != 1:
         return "not_checked"
-    if check.get("candidate_sha256") != graph_sha256(graph):
+
+    current_sha256 = (
+        candidate_sha256
+        if candidate_sha256 is not None
+        else graph_sha256(graph)
+    )
+    if check.get("candidate_sha256") != current_sha256:
         return "stale"
+
     if source is not None and (
         check.get("ontology_source_sha256") != source.source_sha256
         or check.get("ontology_closure_sha256") != source.closure_sha256
     ):
         return "stale"
+
     status = check.get("status")
-    if status in {"consistent", "inconsistent", "reference_inconsistent", "error"}:
+    if status in {
+        "consistent",
+        "inconsistent",
+        "reference_inconsistent",
+        "error",
+    }:
         return status
+
     return "not_checked"

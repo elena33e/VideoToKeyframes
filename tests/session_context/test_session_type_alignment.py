@@ -16,7 +16,9 @@ from tests.ontology.test_ontology_alignment import (
     NS,
     make_source,
 )
+from unittest.mock import patch
 
+from ontology.catalog import build_ontology_catalog
 
 CTX = fixtures.CTX
 
@@ -311,6 +313,33 @@ class SessionTypeAlignmentTest(unittest.TestCase):
             1,
             len(result.class_relations[0].right_to_left),
         )
+
+    def test_mapper_builds_one_catalog_for_both_indexes(self):
+        expected = self.mapper.compare(*self.proposals())
+
+        with (
+            patch(
+                "session_context.type_alignment.build_ontology_catalog",
+                wraps=build_ontology_catalog,
+            ) as build,
+            patch(
+                "ontology.alignment.build_ontology_catalog",
+                side_effect=AssertionError(
+                    "Catalog reconstruit în ClassAligner"
+                ),
+            ),
+            patch(
+                "ontology.type_relations.build_ontology_catalog",
+                side_effect=AssertionError(
+                    "Catalog reconstruit în ClassRelationIndex"
+                ),
+            ),
+        ):
+            mapper = SessionTypeMapper(self.source)
+            actual = mapper.compare(*self.proposals(mapper))
+
+        build.assert_called_once()
+        self.assertEqual(expected, actual)
 
 
 if __name__ == "__main__":

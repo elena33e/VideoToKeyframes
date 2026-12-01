@@ -13,7 +13,7 @@ from .catalog import (
     OBO_IN_OWL,
     build_ontology_catalog,
 )
-from .models import ConceptKind
+from .models import ConceptKind, OntologyCatalog
 from .reader import OntologySource
 
 
@@ -85,11 +85,18 @@ class ClassAligner:
     Un rezultat unic este o propunere lexicală, nu o clasificare validată.
     """
 
-    def __init__(self, source: OntologySource):
-        catalog = build_ontology_catalog(
-            source,
-            include_individuals=False,
-        )
+    def __init__(
+            self,
+            source: OntologySource,
+            *,
+            catalog: OntologyCatalog | None = None,
+    ):
+        # Catalogul furnizat trebuie construit din aceeași sursă.
+        if catalog is None:
+            catalog = build_ontology_catalog(
+                source,
+                include_individuals=False,
+            )
 
         self._source = str(source.path)
         self._source_sha256 = source.source_sha256

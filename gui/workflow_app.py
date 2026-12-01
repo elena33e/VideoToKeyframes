@@ -2108,7 +2108,7 @@ class WorkflowGUI:
         if (
             population is not None
             and population.winfo_exists()
-            and population.generating
+            and population.busy
         ):
             population.winfo_toplevel().lift()
             messagebox.showinfo(

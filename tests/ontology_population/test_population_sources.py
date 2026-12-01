@@ -358,6 +358,49 @@ class PopulationSourcesTest(unittest.TestCase):
             entry["observation"]["entities"][0]["characteristics"],
         )
 
+    def test_revision_fingerprint_tracks_same_size_edits_and_undo(self):
+        from ontology.loader import graph_sha256
+        from ontology_population.revision import GraphRevision
+        from rdflib import Graph, RDF, URIRef
+        from unittest.mock import patch
+
+        individual = URIRef("urn:test:item")
+        old_class = URIRef("urn:test:OldClass")
+        new_class = URIRef("urn:test:NewClass")
+
+        graph = Graph()
+        graph.add((individual, RDF.type, old_class))
+
+        revision = GraphRevision(
+            graph,
+            allowed_classes=frozenset({new_class}),
+        )
+
+        with patch(
+            "ontology_population.revision.graph_sha256",
+            wraps=graph_sha256,
+        ) as calculate:
+            original = revision.sha256
+
+            self.assertEqual(original, revision.sha256)
+            self.assertEqual(1, calculate.call_count)
+
+            self.assertTrue(
+                revision.replace_type(individual, old_class, new_class)
+            )
+            self.assertNotEqual(original, revision.sha256)
+            self.assertEqual(2, calculate.call_count)
+
+            self.assertTrue(revision.undo())
+            self.assertEqual(original, revision.sha256)
+            self.assertEqual(3, calculate.call_count)
+
+            revision.graph.remove((individual, RDF.type, old_class))
+            revision.graph.add((individual, RDF.type, new_class))
+
+            self.assertNotEqual(original, revision.sha256)
+            self.assertEqual(4, calculate.call_count)
+
 
 if __name__ == "__main__":
     unittest.main()

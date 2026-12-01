@@ -12,7 +12,7 @@ from ontology.type_relations import ClassRelationIndex, TypeRelationReport
 
 from .graph import entities_for_frame
 from .models import SessionContext
-
+from ontology.catalog import build_ontology_catalog
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
 TYPE_ALIGNMENT_VERSION = "occurrence-type-proposals-v1"
@@ -68,8 +68,15 @@ class SessionTypeMapper:
         self._source = str(snapshot.path)
         self._source_sha256 = snapshot.source_sha256
         self._rdf_format = snapshot.rdf_format
-        self._aligner = ClassAligner(snapshot)
-        self._relations = ClassRelationIndex(snapshot)
+        catalog = build_ontology_catalog(
+            snapshot,
+            include_individuals=False,
+        )
+        self._aligner = ClassAligner(snapshot, catalog=catalog)
+        self._relations = ClassRelationIndex(
+            snapshot,
+            catalog=catalog,
+        )
 
     @property
     def ontology_graph(self) -> Graph:

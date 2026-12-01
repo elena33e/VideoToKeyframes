@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from rdflib import Graph, OWL, RDF, URIRef
-
+from ontology.loader import graph_sha256
 
 Relation = tuple[URIRef, URIRef, URIRef]
 
@@ -25,10 +25,30 @@ class GraphRevision:
         self.graph = Graph(identifier=candidate.identifier)
         self.graph += candidate
         self._history: list[TripleChange] = []
+        self._hashed_triples: frozenset[tuple] | None = None
+        self._cached_sha256: str | None = None
 
     @property
     def can_undo(self) -> bool:
         return bool(self._history)
+
+    @property
+    def sha256(self) -> str:
+        """Reutilizează amprenta cât timp conținutul grafului este identic."""
+        triples = frozenset(self.graph)
+        cached = self._cached_sha256
+
+        if cached is not None and triples == self._hashed_triples:
+            return cached
+
+        snapshot = Graph()
+        for triple in triples:
+            snapshot.add(triple)
+
+        digest = graph_sha256(snapshot)
+        self._hashed_triples = triples
+        self._cached_sha256 = digest
+        return digest
 
     def remove_relation(self, relation: Relation) -> bool:
         if relation[1] == RDF.type:
