@@ -40,7 +40,6 @@ from interpretation.config import (
     DEFAULT_DOMAIN_CONTEXT,
 )
 from interpretation.contracts import MAX_GROUP_SIZE
-from gui.ontology.window import OntologyWindow
 from workflow.jsonld import session_to_jsonld
 
 from rdflib import URIRef
@@ -56,6 +55,10 @@ from session_context.persistence import save_session_context
 from session_context.type_alignment import SessionTypeMapper
 from ontology.reader import OntologySource
 from ontology_population.context import record_population_report
+from ontology.context import build_context_from_source
+from gui.ontology.window import OntologyWindow, ontology_description
+from reasoning.cache import ReasoningCache
+from reasoning.service import ENGINES
 
 STATUS_LABELS = {
     "pending": "Nedescris",
@@ -131,6 +134,9 @@ class WorkflowGUI:
             value={"English": "Engleză", "Romanian": "Română"}.get(DEFAULT_LANGUAGE, DEFAULT_LANGUAGE)
         )
         self.ontology_source = None
+        self.ontology_check = None
+        self.reasoning_cache = ReasoningCache()
+        self.ontology_engine_var = tk.StringVar(value="hermit")
         self.use_ontology_var = tk.BooleanVar(value=False)
         self.namespace_var = tk.StringVar()
         self.ontology_format_var = tk.StringVar(value="După extensie")
@@ -149,8 +155,16 @@ class WorkflowGUI:
         root.minsize(1050, 720)
 
         self._build_ui()
-        for variable in (self.namespace_var, self.ontology_format_var):
-            variable.trace_add("write", self._invalidate_context)
+        self.namespace_var.trace_add(
+            "write", self._invalidate_context
+        )
+        for variable in (
+                self.ontology_format_var,
+                self.ontology_engine_var,
+        ):
+            variable.trace_add(
+                "write", self._invalidate_ontology_check
+            )
         for variable in (
                 self.model_var,
                 self.language_var,
@@ -466,6 +480,38 @@ class WorkflowGUI:
         ttk.Label(
             file_row, textvariable=self.ontology_file_var, wraplength=650,
         ).pack(side="left", padx=12)
+        self.reload_ontology_button = self._button(
+            file_row,
+            "Reîncarcă ontologia",
+            self._reload_ontology,
+        )
+        self.reload_ontology_button.pack(side="right")
+
+        engine_row = ttk.Frame(self.ontology_panel)
+        engine_row.pack(fill="x", pady=8)
+
+        ttk.Label(
+            engine_row, text="Motor de verificare"
+        ).pack(side="left")
+
+        self.ontology_engine_combo = ttk.Combobox(
+            engine_row,
+            textvariable=self.ontology_engine_var,
+            values=ENGINES,
+            state="readonly",
+            width=12,
+        )
+        self.ontology_engine_combo.pack(side="left", padx=12)
+        self.controls.append(self.ontology_engine_combo)
+
+        self.ontology_check_label = ttk.Label(
+            self.ontology_panel,
+            text="Nicio ontologie verificată.",
+            wraplength=850,
+            foreground="gray40",
+        )
+        self.ontology_check_label.pack(fill="x", pady=6)
+
         ns_row = ttk.Frame(self.ontology_panel)
         ns_row.pack(fill="x", pady=8)
         ns_row.columnconfigure(1, weight=1)
@@ -499,6 +545,18 @@ class WorkflowGUI:
         self.context_details_button.pack(anchor="w")
         self.context_details_panel = ttk.Frame(self.ontology_panel)
         details = ttk.Notebook(self.context_details_panel)
+
+        self.context_details_tabs = details
+        self.ontology_check_tab = ttk.Frame(details)
+        details.add(
+            self.ontology_check_tab,
+            text="Verificare logică",
+        )
+        self.ontology_check_widget = self._text(
+            self.ontology_check_tab
+        )
+        self.ontology_check_widget.configure(height=8)
+
         details.pack(fill="both", expand=True)
         turtle_tab, report_tab = ttk.Frame(details), ttk.Frame(details)
         details.add(turtle_tab, text="Context Turtle")
@@ -583,7 +641,7 @@ class WorkflowGUI:
         )
         self.results_save_button.pack(side="right")
         self.ontology_button = ttk.Button(
-            actions, text="Populare și revizie…", command=self._open_ontology
+            actions, text="Ontologie și populare…", command=self._open_ontology
         )
         self.ontology_button.pack(side="right", padx=(0, 8))
         self.identity_button = ttk.Button(
@@ -679,6 +737,161 @@ class WorkflowGUI:
         self._set_text(self.ontology_widget, "")
         self._settings_changed()
 
+    def _ontology_blocker(self, *, required=False) -> str:
+        if self.ontology_path is None:
+            return "Încarcă ontologia." if required else ""
+
+        source = self.ontology_source
+        check = self.ontology_check
+
+        if source is None or check is None:
+            return (
+                "Ontologia nu este verificată. "
+                "Reîncarcă ontologia."
+            )
+
+        if check.get("status") == "inconsistent":
+            return (
+                "Ontologia este inconsistentă. "
+                "Corectează și reîncarcă ontologia."
+            )
+
+        if check.get("status") != "consistent":
+            return (
+                "Verificarea a eșuat tehnic. Remediază problema "
+                "și reîncarcă ontologia."
+            )
+
+        if (
+            check.get("engine") != self.ontology_engine_var.get()
+            or check.get("ontology_source_sha256")
+            != source.source_sha256
+            or check.get("ontology_closure_sha256")
+            != source.closure_sha256
+            or source.path.resolve()
+            != self.ontology_path.resolve()
+        ):
+            return (
+                "Verificarea nu corespunde selecției curente. "
+                "Reîncarcă ontologia."
+            )
+
+        return ""
+
+    def _show_ontology_check(self) -> None:
+        if self.ontology_check is None:
+            summary = "Ontologia trebuie încărcată și verificată."
+            details = (
+                "Alege sau reîncarcă ontologia pentru verificare."
+            )
+            color = "gray40"
+        else:
+            summary, details, color = ontology_description(
+                self.ontology_check
+            )
+
+        self.ontology_check_label.configure(
+            text=summary,
+            foreground=color,
+        )
+        self._set_text(self.ontology_check_widget, details)
+
+        if self.ontology_check is not None and (
+            self.ontology_check.get("status") != "consistent"
+            or self.ontology_check.get("unsatisfiable_classes")
+        ):
+            if not self.context_details_open:
+                self._toggle_context_details()
+
+            self.context_details_tabs.select(
+                self.ontology_check_tab
+            )
+
+    def _invalidate_ontology_check(self, *_args) -> None:
+        self.ontology_check = None
+        self._show_ontology_check()
+        self._invalidate_context()
+
+    def _read_verified_ontology(
+        self,
+        path,
+        rdf_format,
+        engine,
+        *,
+        force=False,
+    ):
+        source, catalog = load_ontology_with_source(
+            path,
+            rdf_format=rdf_format,
+        )
+        check = self.reasoning_cache.verify_ontology(
+            source,
+            engine=engine,
+            force=force,
+        )
+        return source, catalog, check
+
+    def _load_ontology_path(self, path, *, force=False) -> None:
+        if self.busy:
+            return
+
+        window = self.ontology_window
+        if window is not None and window.winfo_exists():
+            self.status_var.set(
+                "Închide fereastra de populare înainte "
+                "de reîncărcarea ontologiei."
+            )
+            window.winfo_toplevel().lift()
+            return
+
+        engine = self.ontology_engine_var.get()
+        if engine not in ENGINES:
+            self.status_var.set("Alege motorul de verificare.")
+            return
+
+        path = Path(path).expanduser().resolve()
+        rdf_format = self._rdf_format()
+
+        self.ontology_path = path
+        self.ontology_source = None
+        self.ontology_check = None
+        self.ontology_file_var.set(str(path))
+        self.namespace_combo.configure(values=())
+        self.namespace_var.set("")
+        self._invalidate_context()
+
+        self.ontology_check_label.configure(
+            text=(
+                "Se încarcă ontologia și se verifică "
+                "împreună cu importurile…"
+            ),
+            foreground="gray40",
+        )
+        self._set_text(
+            self.ontology_check_widget,
+            "Verificare în desfășurare…",
+        )
+        self.status_var.set(
+            "Se încarcă și se verifică ontologia…"
+        )
+
+        self._launch(
+            "ontology",
+            lambda cancel, emit: self._read_verified_ontology(
+                path,
+                rdf_format,
+                engine,
+                force=force,
+            ),
+        )
+
+    def _reload_ontology(self) -> None:
+        if self.ontology_path is not None:
+            self._load_ontology_path(
+                self.ontology_path,
+                force=True,
+            )
+
     def _capture_settings(self):
         context = self.ontology_context
         return InterpretationSettings(
@@ -705,6 +918,12 @@ class WorkflowGUI:
     def _description_blocker(self):
         if self.busy:
             return "O operație este în desfășurare."
+
+        blocker = self._ontology_blocker(
+            required=self.use_ontology_var.get()
+        )
+        if blocker:
+            return blocker
 
         if self.session is None:
             return "Încarcă un video sau imagini în pasul 1."
@@ -766,12 +985,22 @@ class WorkflowGUI:
         self.provider_combo.configure(state=selection_state)
         self.batch_size_combo.configure(state=selection_state)
         self.format_combo.configure(state="disabled" if self.busy else "readonly")
+        self.ontology_engine_combo.configure(
+            state=selection_state
+        )
+        self.reload_ontology_button.configure(
+            state=(
+                "normal"
+                if not self.busy and self.ontology_path
+                else "disabled"
+            )
+        )
         count = sum(state.selected for state in self.session.frames) if self.session else 0
         self.continue_button.configure(
             state="normal" if count and not self.busy else "disabled",
             text=f"Continuă cu {count} imagini" if count else "Selectează imagini pentru a continua",
         )
-        if self.use_ontology_var.get():
+        if self.use_ontology_var.get() or self.ontology_path is not None:
             if not self.ontology_panel.winfo_manager():
                 self.ontology_panel.pack(fill="x", before=self.config_summary, pady=8)
         else:
@@ -812,8 +1041,13 @@ class WorkflowGUI:
             state="normal" if self._can_open_identity() else "disabled"
         )
         self.generate_context_button.configure(
-            state="normal" if not self.busy and self.ontology_path
-            and self.namespace_var.get().strip() else "disabled"
+            state=(
+                "normal"
+                if not self.busy
+                   and not self._ontology_blocker(required=True)
+                   and self.namespace_var.get().strip()
+                else "disabled"
+            )
         )
         self.export_context_button.configure(
             state="normal" if not self.busy and self.ontology_context else "disabled"
@@ -825,22 +1059,30 @@ class WorkflowGUI:
         self.gallery.set_enabled(not self.busy)
 
     def _generate_context(self):
-        if self.busy or self.ontology_path is None:
+        if self.busy:
             return
-        path = self.ontology_path
+
+        blocker = self._ontology_blocker(required=True)
+        if blocker:
+            self.status_var.set(blocker)
+            return
+
+        source = self.ontology_source
         namespace = self.namespace_var.get().strip()
-        rdf_format = self._rdf_format()
-        cached_source = self.ontology_source
+
         self._invalidate_context()
-        self.context_status_var.set("Se pregătește contextul…")
-        self.status_var.set("Se extrage vocabularul ontologiei, local…")
+        self.context_status_var.set(
+            "Se pregătește contextul…"
+        )
+        self.status_var.set(
+            "Se extrage vocabularul ontologiei verificate, local…"
+        )
+
         self._launch(
             "context",
-            lambda cancel, emit: build_ontology_context_with_source(
-                path,
-                namespace,
-                rdf_format=rdf_format,
-                cached_source=cached_source,
+            lambda cancel, emit: (
+                source,
+                build_context_from_source(source, namespace),
             ),
         )
 
@@ -1422,7 +1664,7 @@ class WorkflowGUI:
                     ).hexdigest()
 
                 except OSError as exc:
-                    self._invalidate_context()
+                    self._invalidate_ontology_check()
 
                     raise ValueError(
                         "Ontologia nu mai poate fi citită. "
@@ -1430,11 +1672,10 @@ class WorkflowGUI:
                     ) from exc
 
                 if current_hash != context.report["source_sha256"]:
-                    self._invalidate_context()
+                    self._invalidate_ontology_check()
 
                     raise ValueError(
-                        "Ontologia s-a schimbat. "
-                        "Pregătește din nou contextul."
+                        "Ontologia s-a schimbat. Reîncarcă ontologia."
                     )
 
             provider = self.provider_var.get()
@@ -1517,27 +1758,17 @@ class WorkflowGUI:
     def _choose_ontology(self):
         if self.busy:
             return
+
         filename = filedialog.askopenfilename(
-            parent=self.root, title="Alege ontologia",
-            filetypes=[("Ontologie", "*.rdf *.owl *.ttl *.nt"), ("Toate", "*.*")],
+            parent=self.root,
+            title="Alege ontologia",
+            filetypes=[
+                ("Ontologie", "*.rdf *.owl *.ttl *.nt"),
+                ("Toate", "*.*"),
+            ],
         )
         if filename:
-            path = Path(filename).resolve()
-            rdf_format = self._rdf_format()
-            self.ontology_path = path
-            self.ontology_source = None
-            self.ontology_file_var.set(str(path))
-            self.namespace_combo.configure(values=())
-            self.namespace_var.set("")
-            self._invalidate_context()
-            self.status_var.set("Se citește ontologia…")
-            self._launch(
-                "ontology",
-                lambda cancel, emit: load_ontology_with_source(
-                    path,
-                    rdf_format=rdf_format,
-                ),
-            )
+            self._load_ontology_path(filename)
 
     def _poll_events(self):
         """Actualizările Tkinter se fac exclusiv în firul principal."""
@@ -1651,17 +1882,34 @@ class WorkflowGUI:
 
 
 
+
             elif job == "ontology":
 
-                self.ontology_source, catalog = result
+                (
 
-                self.ontology_path = Path(catalog.source)
+                    self.ontology_source,
 
-                self.ontology_file_var.set(str(self.ontology_path))
+                    catalog,
+
+                    self.ontology_check,
+
+                ) = result
+
+                self.ontology_path = self.ontology_source.path
+
+                self.ontology_file_var.set(
+
+                    str(self.ontology_path)
+
+                )
 
                 suggestions = suggest_namespaces(catalog)
 
-                self.namespace_combo.configure(values=suggestions)
+                self.namespace_combo.configure(
+
+                    values=suggestions
+
+                )
 
                 self.namespace_var.set(
 
@@ -1685,25 +1933,35 @@ class WorkflowGUI:
 
                 )
 
+                self._show_ontology_check()
+
+                blocker = self._ontology_blocker(required=True)
+
                 self.context_status_var.set(
 
-                    "Verifică namespace-ul propus, "
+                    blocker
 
-                    "apoi pregătește contextul."
+                    or "Verifică namespace-ul, apoi pregătește contextul."
 
                 )
 
                 self.status_var.set(
 
-                    "Ontologie încărcată. Contextul trebuie "
+                    blocker
 
-                    "pregătit înainte de analiză."
+                    or "Ontologie verificată. Poți pregăti contextul."
 
                 )
 
             elif job == "context":
 
                 self.ontology_source, context = result
+
+                blocker = self._ontology_blocker(required=True)
+                if blocker:
+                    self._invalidate_context()
+                    self.status_var.set(blocker)
+                    return
 
                 self.ontology_context = context
 
@@ -1723,6 +1981,13 @@ class WorkflowGUI:
                 self.status_var.set("Context pregătit. Poți porni descrierea imaginilor.")
 
         elif kind == "error":
+            if self.busy == "ontology":
+                self.ontology_check = {
+                    "status": "error",
+                    "consistent": None,
+                    "error": {"message": str(value)},
+                }
+                self._show_ontology_check()
             self.status_var.set("Operația a eșuat.")
             if self.busy in {"context", "ontology"}:
                 self.context_status_var.set("Pregătirea a eșuat. Verifică fișierul, formatul și namespace-ul.")
@@ -1992,17 +2257,17 @@ class WorkflowGUI:
 
         return context
 
-
     def _can_open_ontology(self) -> bool:
         return (
-            not self.busy
-            and self.session is not None
-            and any(
-                frame.selected
-                and frame.description_status == "completed"
-                and frame.observation is not None
-                for frame in self.session.frames
-            )
+                not self.busy
+                and not self._ontology_blocker(required=True)
+                and self.session is not None
+                and any(
+            frame.selected
+            and frame.description_status == "completed"
+            and frame.observation is not None
+            for frame in self.session.frames
+        )
         )
 
     def _open_ontology(self) -> None:
@@ -2014,34 +2279,69 @@ class WorkflowGUI:
             existing.winfo_toplevel().lift()
             return
 
-        session = session_to_jsonld(self._with_settings(self.session))
+        session = None
+        expected_context_hash = None
 
-        try:
-            context = self._get_identity_context()
-        except Exception as exc:
-            messagebox.showerror(
-                "Context indisponibil",
-                str(exc),
-                parent=self.root,
+        if self.session is not None:
+            session = session_to_jsonld(
+                self._with_settings(self.session)
             )
-            return
 
-        if context is None:
-            return
+        def get_context() -> SessionContext:
+            nonlocal expected_context_hash
+            blocker = self._ontology_blocker(required=True)
+            if blocker:
+                raise ValueError(blocker)
 
+            # Contextul este necesar numai când începe popularea.
+            if expected_context_hash is None:
+                expected_context_hash = context_source_sha256(session)
+
+            if (
+                    self.session is None
+                    or context_source_sha256(
+                session_to_jsonld(self.session)
+            ) != expected_context_hash
+            ):
+                raise ValueError(
+                    "Observațiile s-au schimbat. Redeschide "
+                    "fereastra pentru sesiunea curentă."
+                )
+
+            if self._get_identity_context() is None:
+                raise ValueError(
+                    "Contextul pentru populare nu este disponibil."
+                )
+
+            return self._current_population_context()
 
         dialog = tk.Toplevel(self.root)
-        dialog.title("Populare și revizie ontologică")
+        dialog.title("Ontologie: verificare, populare și revizie")
         dialog.geometry("1000x650")
         dialog.minsize(700, 420)
 
         window = OntologyWindow(
             dialog,
             session_data=session,
-            session_context=context,
-            get_session_context=self._current_population_context,
-            on_population_report=self._receive_population_report,
+            session_context=(
+                self.session_context
+                if session is not None else None
+            ),
+            get_session_context=(
+                get_context if session is not None else None
+            ),
+            on_population_report=(
+                self._receive_population_report
+                if session is not None else None
+            ),
+            verified_ontology=self.ontology_source,
+            reasoning_cache=self.reasoning_cache,
+            engine=self.ontology_engine_var.get(),
         )
+
+        if self.ontology_path is not None:
+            window.ontology_path.set(str(self.ontology_path))
+
         window.pack(fill="both", expand=True)
         dialog.protocol("WM_DELETE_WINDOW", window.close)
         self.ontology_window = window
@@ -2097,9 +2397,9 @@ class WorkflowGUI:
 
         if self.busy:
             messagebox.showinfo(
-                "Procesare în desfășurare",
-                "Anulează procesarea și așteaptă finalizarea "
-                "înainte de închidere.",
+                "Procesarea ontologiei este în desfășurare",
+                "Așteaptă finalizarea verificării sau populării "
+                "înainte de închiderea aplicației.",
                 parent=self.root,
             )
             return

@@ -56,6 +56,7 @@ class PopulationContextGUITest(unittest.TestCase):
         self.reasoner_mock = reasoner_patch.start()
         self.addCleanup(reasoner_patch.stop)
 
+        self.app.reasoning_cache.clear()
         self.app._open_ontology()
         self.window = self.app.ontology_window
         self.addCleanup(self.cleanup_window)
@@ -90,6 +91,7 @@ class PopulationContextGUITest(unittest.TestCase):
             self.window.review.finish_automatic_checks()
             # Firele pentru verificările manuale sunt simulate în teste.
             self.window.review.checking_analysis_id = None
+        self.window.checking_ontology = False
         self.window.generating = False
         self.window.context_errors.clear()
         self.window.close()
@@ -210,6 +212,21 @@ class PopulationContextGUITest(unittest.TestCase):
             review.after_cancel(review.reasoning_poll_id)
             review.reasoning_poll_id = None
         review._poll_reasoning()
+
+
+    def start_ontology_check(self, *, force=False):
+        # Testăm separat componenta independentă, ascunsă în fluxul principal.
+        self.window.tabs.add(self.window.ontology_tab)
+        with patch("gui.ontology.window.Thread") as thread:
+            self.window._start_ontology_check(force=force)
+
+        thread.assert_called_once()
+        return thread.call_args.kwargs["args"]
+
+    def finish_ontology_check(self, args):
+        self.window._check_ontology(*args)
+        self.poll_once()
+        self.assertFalse(self.window.checking_ontology)
 
     def test_received_report_preserves_decisions_made_after_generation(self):
         observations = set(self.context.observations)
@@ -749,6 +766,353 @@ class PopulationContextGUITest(unittest.TestCase):
             build_review_frames(
                 session_to_jsonld(self.app.session), data
             )
+
+    def test_ontology_check_is_reused_by_population(self):
+        cache = self.window.reasoning_cache
+
+        first = cache.verify_ontology(self.source)
+        second = cache.verify_ontology(self.source)
+
+        self.assertEqual("ontology_only", first["input_kind"])
+        self.assertEqual("consistent", first["status"])
+        self.assertFalse(first["reused"])
+        self.assertTrue(second["reused"])
+        self.assertEqual(first["run_id"], second["run_id"])
+        self.assertEqual(1, self.reasoner_mock.call_count)
+
+        self.generate()
+        self.finish_generation()
+
+        # O referință comună și cele două mini-grafuri.
+        self.assertEqual(3, self.reasoner_mock.call_count)
+
+        for frame in self.window.review.frames:
+            self.assertEqual(
+                first["run_id"],
+                frame.reasoning["reference"]["run_id"],
+            )
+
+    def test_forced_ontology_check_invalidates_related_candidate_cache(self):
+        review = self.checked_review()
+        cache = self.window.reasoning_cache
+        calls_before = self.reasoner_mock.call_count
+
+        reference = cache.verify_ontology(
+            review.ontology_source,
+            force=True,
+        )
+        self.assertFalse(reference["reused"])
+
+        for frame in review.frames:
+            check = cache.verify(
+                review.ontology_source,
+                frame.graph,
+            )
+            self.assertFalse(check["reused"])
+            self.assertEqual(
+                reference["run_id"],
+                check["reference"]["run_id"],
+            )
+
+        self.assertEqual(
+            calls_before + 1 + len(review.frames),
+            self.reasoner_mock.call_count,
+        )
+
+    def test_ontology_technical_errors_are_retried(self):
+        self.reference_status = "error"
+        cache = self.window.reasoning_cache
+
+        first = cache.verify_ontology(self.source)
+        second = cache.verify_ontology(self.source)
+
+        self.assertEqual("error", first["status"])
+        self.assertEqual("error", second["status"])
+        self.assertIsNone(first["consistent"])
+        self.assertFalse(first["reused"])
+        self.assertFalse(second["reused"])
+        self.assertEqual(2, self.reasoner_mock.call_count)
+
+    def test_inconsistent_ontology_result_is_cached(self):
+        self.reference_status = "inconsistent"
+        cache = self.window.reasoning_cache
+
+        first = cache.verify_ontology(self.source)
+        second = cache.verify_ontology(self.source)
+
+        self.assertEqual("inconsistent", first["status"])
+        self.assertFalse(first["consistent"])
+        self.assertTrue(second["reused"])
+        self.assertEqual(1, self.reasoner_mock.call_count)
+
+
+    def test_forced_candidate_check_invalidates_related_candidate_cache(self):
+        review = self.checked_review()
+        cache = self.window.reasoning_cache
+        source = review.ontology_source
+        first, second = review.frames
+        calls_before = self.reasoner_mock.call_count
+
+        forced = cache.verify(source, first.graph, force=True)
+
+        self.assertFalse(forced["reused"])
+        self.assertEqual(
+            calls_before + 2,
+            self.reasoner_mock.call_count,
+        )
+
+        other = cache.verify(source, second.graph)
+
+        self.assertFalse(other["reused"])
+        self.assertIs(
+            forced["reference"],
+            other["reference"],
+        )
+        self.assertEqual(
+            calls_before + 3,
+            self.reasoner_mock.call_count,
+        )
+
+        again = cache.verify(source, first.graph)
+
+        self.assertTrue(again["reused"])
+        self.assertEqual(
+            calls_before + 3,
+            self.reasoner_mock.call_count,
+        )
+
+    def test_forced_reference_error_does_not_restore_old_candidate_results(self):
+        review = self.checked_review()
+        cache = self.window.reasoning_cache
+        source = review.ontology_source
+        first, second = review.frames
+        calls_before = self.reasoner_mock.call_count
+        self.reference_status = "error"
+
+        forced = cache.verify(source, first.graph, force=True)
+        other = cache.verify(source, second.graph)
+
+        for check in (forced, other):
+            self.assertEqual("error", check["status"])
+            self.assertFalse(check["reused"])
+            self.assertIsNone(check["candidate"])
+
+        # Referința cu eroare este reîncercată.
+        # Candidații nu sunt rulați.
+        self.assertEqual(
+            calls_before + 2,
+            self.reasoner_mock.call_count,
+        )
+
+    def test_forcing_one_engine_keeps_other_engine_cache(self):
+        review = self.checked_review()
+        cache = self.window.reasoning_cache
+        source = review.ontology_source
+        graph = review.frames[0].graph
+
+        pellet = cache.verify(
+            source,
+            graph,
+            engine="pellet",
+        )
+
+        cache.verify(
+            source,
+            graph,
+            engine="hermit",
+            force=True,
+        )
+
+        calls_before = self.reasoner_mock.call_count
+        reused = cache.verify(
+            source,
+            graph,
+            engine="pellet",
+        )
+
+        self.assertTrue(reused["reused"])
+        self.assertIs(
+            pellet["reference"],
+            reused["reference"],
+        )
+        self.assertEqual(
+            calls_before,
+            self.reasoner_mock.call_count,
+        )
+
+    def test_ontology_check_does_not_require_session_or_model(self):
+        self.window.session_data = None
+        self.window.session_path.set("")
+        self.window.ontology_path.set(str(self.source.path))
+        self.window.model.set("")
+
+        with (
+            patch.object(
+                self.window,
+                "get_session_context",
+                side_effect=AssertionError(
+                    "Context solicitat la verificare"
+                ),
+            ) as get_context,
+            patch(
+                "gui.ontology.window.iter_population_reports",
+                side_effect=AssertionError(
+                    "Populare pornită la verificare"
+                ),
+            ) as populate,
+        ):
+            self.finish_ontology_check(
+                self.start_ontology_check()
+            )
+
+        get_context.assert_not_called()
+        populate.assert_not_called()
+        self.assertEqual(
+            "consistent", self.window.ontology_result["status"]
+        )
+        self.assertEqual(1, self.reasoner_mock.call_count)
+        self.assertIsNone(self.window.review)
+
+    def test_ontology_check_keeps_unsatisfiable_classes_and_inferences(self):
+        self.unsatisfiable_classes = [
+            "urn:test:ImpossibleA",
+            "urn:test:ImpossibleB",
+        ]
+        original = self.fake_reasoner
+
+        def reasoner(*args, **kwargs):
+            result = original(*args, **kwargs)
+            result["inferred_triples"] = [{
+                "subject": "<urn:test:item>",
+                "predicate": "<urn:test:relation>",
+                "object": "<urn:test:inferred-object>",
+            }]
+            return result
+
+        self.reasoner_mock.side_effect = reasoner
+        self.finish_ontology_check(self.start_ontology_check())
+
+        self.assertEqual(
+            "consistent", self.window.ontology_result["status"]
+        )
+        self.assertIn(
+            "2 clase nesatisfiabile",
+            self.window.ontology_check_status.cget("text"),
+        )
+        self.assertEqual(
+            "darkorange3",
+            str(self.window.ontology_check_status.cget("foreground")),
+        )
+        self.assertIn(
+            "<urn:test:inferred-object>",
+            self.window.ontology_check_details.get("1.0", "end"),
+        )
+
+    def test_ontology_check_distinguishes_inconsistency_from_technical_error(self):
+        for status in ("inconsistent", "error"):
+            with self.subTest(status=status):
+                self.reference_status = status
+                self.finish_ontology_check(
+                    self.start_ontology_check(force=True)
+                )
+
+                self.assertEqual(
+                    status, self.window.ontology_result["status"]
+                )
+                text = self.window.ontology_check_status.cget("text")
+
+                if status == "inconsistent":
+                    self.assertIn("inconsistentă", text)
+                else:
+                    self.assertIn("tehnic", text)
+                    self.assertNotIn("inconsistent", text)
+                    self.assertIn(
+                        "Java indisponibil",
+                        self.window.ontology_check_details.get(
+                            "1.0", "end"
+                        ),
+                    )
+
+    def test_ontology_check_result_keeps_the_selection_used_at_start(self):
+        args = self.start_ontology_check()
+        self.window.reasoner.set("pellet")
+        self.finish_ontology_check(args)
+
+        self.assertEqual(
+            "hermit", self.window.ontology_result["engine"]
+        )
+        self.assertIn(
+            "nouă verificare",
+            self.window.ontology_check_status.cget("text"),
+        )
+
+    def test_ontology_check_blocks_other_checks_and_closing(self):
+        review = self.checked_review()
+        args = self.start_ontology_check()
+
+        self.assertTrue(self.window.busy)
+        self.assertEqual(
+            "disabled", str(review.recheck_button.cget("state"))
+        )
+
+        with patch("gui.ontology.window.Thread") as thread:
+            self.window._start()
+        thread.assert_not_called()
+
+        with patch("gui.ontology.review.Thread") as thread:
+            review._recheck_reasoning()
+        thread.assert_not_called()
+
+        with (
+            patch.object(self.base.root, "destroy") as destroy,
+            patch("gui.workflow_app.messagebox.showinfo") as info,
+        ):
+            self.app._close()
+
+        destroy.assert_not_called()
+        info.assert_called_once()
+
+        self.window.close()
+        self.assertTrue(self.window.winfo_exists())
+        self.finish_ontology_check(args)
+
+    def test_population_window_does_not_open_without_a_session(self):
+        self.window.close()
+        self.app.ontology_window = None
+        self.app.session = None
+
+        with patch("gui.workflow_app.tk.Toplevel") as dialog:
+            self.app._open_ontology()
+
+        dialog.assert_not_called()
+        self.assertIsNone(self.app.ontology_window)
+
+    def test_population_window_does_not_open_before_descriptions(self):
+        self.window.close()
+        self.app.ontology_window = None
+        self.app.session = workflow_fixtures.create_session_from_images(
+            self.base.paths
+        )
+
+        with patch("gui.workflow_app.tk.Toplevel") as dialog:
+            self.app._open_ontology()
+
+        dialog.assert_not_called()
+        self.assertIsNone(self.app.ontology_window)
+
+    def test_ontology_load_error_finishes_without_running_reasoner(self):
+        self.window.ontology_path.set(
+            str(self.base.folder / "missing-ontology.ttl")
+        )
+        self.finish_ontology_check(self.start_ontology_check())
+
+        self.assertIsNone(self.window.ontology_result)
+        self.assertIsNotNone(self.window.ontology_error)
+        self.assertIn(
+            "tehnic",
+            self.window.ontology_check_status.cget("text"),
+        )
+        self.reasoner_mock.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

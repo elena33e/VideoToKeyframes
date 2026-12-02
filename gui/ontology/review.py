@@ -46,6 +46,7 @@ from ontology_population.review import (
     load_review_frames,
     search_classes,
 )
+from collections.abc import Callable
 
 
 def _local_name(iri: str) -> str:
@@ -263,9 +264,11 @@ class OntologyReview(ttk.Frame):
             *,
             ontology_source: OntologySource | None = None,
             reasoning_cache: ReasoningCache | None = None,
+            get_external_busy: Callable[[], bool] | None = None,
     ) -> None:
         super().__init__(parent, padding=12)
         self.ontology_source = ontology_source
+        self._get_external_busy = get_external_busy
         self.reasoning_cache = (
             reasoning_cache
             if reasoning_cache is not None
@@ -420,8 +423,15 @@ class OntologyReview(ttk.Frame):
 
     @property
     def reasoning_busy(self) -> bool:
-        return (
-            bool(self.automatic_pending)
+        external_busy = (
+            self._get_external_busy()
+            if self._get_external_busy is not None
+            else False
+        )
+
+        return bool(
+            external_busy
+            or self.automatic_pending
             or self.checking_analysis_id is not None
         )
 
