@@ -14,7 +14,7 @@ from rdflib import Graph
 from ontology.loader import graph_sha256
 from ontology.reader import OntologySource
 from .service import ENGINES, verify_candidate
-
+from . import service
 
 def _runtime_signature() -> tuple:
     owlready = import_module("owlready2")
@@ -55,6 +55,15 @@ def _copy_check(check: dict) -> dict:
     memo = {id(reference): reference} if isinstance(reference, dict) else {}
     return deepcopy(check, memo)
 
+def _reference_key(source: OntologySource, engine: str) -> tuple:
+    return (
+        str(source.path.resolve()),
+        source.rdf_format,
+        source.source_sha256,
+        source.closure_sha256,
+        engine,
+        _runtime_signature(),
+    )
 
 class ReasoningCache:
     def __init__(self, max_entries: int = 32) -> None:
@@ -83,6 +92,68 @@ class ReasoningCache:
         while len(cache) > self._max_entries:
             cache.popitem(last=False)
 
+    def _invalidate_reference_locked(
+        self,
+        reference_key: tuple,
+    ) -> None:
+        """Se apelează numai cu self._lock deja deținut."""
+        self._references.pop(reference_key, None)
+
+        for check_key in tuple(self._checks):
+            if check_key[0] == reference_key:
+                self._checks.pop(check_key)
+
+    def _get_reference_locked(
+        self,
+        source: OntologySource,
+        *,
+        engine: str,
+        reference_key: tuple,
+        force: bool = False,
+    ) -> tuple[dict, bool]:
+        """Obține referința; apelantul deține deja self._lock."""
+        if force:
+            self._invalidate_reference_locked(reference_key)
+
+        reference = self._references.get(reference_key)
+
+        if reference is not None:
+            self._references.move_to_end(reference_key)
+            return reference, True
+
+        reference = service.run_reasoner(source, engine=engine)
+
+        if reference.get("status") in {"consistent", "inconsistent"}:
+            self._remember(
+                self._references,
+                reference_key,
+                reference,
+            )
+
+        return reference, False
+
+    def verify_ontology(
+        self,
+        source: OntologySource,
+        *,
+        engine: str = "hermit",
+        force: bool = False,
+    ) -> dict:
+        if engine not in ENGINES:
+            raise ValueError(f"Motor necunoscut: {engine}")
+
+        with self._lock:
+            reference, reused = self._get_reference_locked(
+                source,
+                engine=engine,
+                reference_key=_reference_key(source, engine),
+                force=force,
+            )
+
+            result = deepcopy(reference)
+            result["reused"] = reused
+            return result
+
     def verify(
         self,
         source: OntologySource,
@@ -99,14 +170,7 @@ class ReasoningCache:
         fingerprint = graph_sha256(snapshot)
 
         with self._lock:
-            reference_key = (
-                str(source.path.resolve()),
-                source.rdf_format,
-                source.source_sha256,
-                source.closure_sha256,
-                engine,
-                _runtime_signature(),
-            )
+            reference_key = _reference_key(source, engine)
             check_key = (
                 reference_key,
                 str(snapshot.identifier),
@@ -119,13 +183,12 @@ class ReasoningCache:
                 result["reused"] = True
                 return result
 
-            if force:
-                self._checks.pop(check_key, None)
-                self._references.pop(reference_key, None)
-
-            reference = self._references.get(reference_key)
-            if reference is not None:
-                self._references.move_to_end(reference_key)
+            reference, _ = self._get_reference_locked(
+                source,
+                engine=engine,
+                reference_key=reference_key,
+                force=force,
+            )
 
             check = verify_candidate(
                 source,
@@ -134,15 +197,6 @@ class ReasoningCache:
                 reference=reference,
                 candidate_sha256=fingerprint,
             )
-            reference = check["reference"]
-
-            if reference.get("status") in {"consistent", "inconsistent"}:
-                self._remember(
-                    self._references,
-                    reference_key,
-                    reference,
-                )
-
             check["reused"] = False
 
             if check.get("status") in {

@@ -78,6 +78,15 @@ class WorkflowGUITest(unittest.TestCase):
         )
         self.errors = []
         self.root.report_callback_exception = lambda *error: self.errors.append(error)
+        self.reference_status = "consistent"
+        self.unsatisfiable_classes = []
+
+        reasoner_patch = patch(
+            "reasoning.service.run_reasoner",
+            side_effect=self.fake_ontology_reasoner,
+        )
+        self.ontology_reasoner = reasoner_patch.start()
+        self.addCleanup(reasoner_patch.stop)
 
     def destroy_root(self):
         self.root.after_cancel(self.app.poll_id)
@@ -92,7 +101,14 @@ class WorkflowGUITest(unittest.TestCase):
         self.app.use_ontology_var.set(True)
         self.app._handle_event(
             "result",
-            ("ontology", load_ontology_with_source(self.ontology)),
+            (
+                "ontology",
+                self.app._read_verified_ontology(
+                    self.ontology,
+                    self.app._rdf_format(),
+                    self.app.ontology_engine_var.get(),
+                ),
+            ),
         )
         self.assertEqual(self.app.namespace_var.get(), NAMESPACE)
         source, context = build_ontology_context_with_source(
@@ -185,6 +201,64 @@ class WorkflowGUITest(unittest.TestCase):
             errors.assert_not_called()
 
         return post
+
+    def fake_ontology_reasoner(
+        self,
+        source,
+        candidate=None,
+        *,
+        engine,
+        expected=None,
+        candidate_sha256=None,
+    ):
+        status = self.reference_status
+        return {
+            "run_id": (
+                f"workflow-test-{self.ontology_reasoner.call_count}"
+            ),
+            "engine": engine,
+            "input_kind": (
+                "ontology_only"
+                if candidate is None
+                else "ontology_and_candidate"
+            ),
+            "ontology_source_sha256": source.source_sha256,
+            "ontology_closure_sha256": source.closure_sha256,
+            "status": status,
+            "consistent": (
+                True if status == "consistent"
+                else False if status == "inconsistent"
+                else None
+            ),
+            "unsatisfiable_classes": list(
+                self.unsatisfiable_classes
+            ),
+            "inferred_triples": [],
+            "inconsistency_message": (
+                "Contradicție raportată de reasoner."
+                if status == "inconsistent" else None
+            ),
+            "error": (
+                {"message": "Java indisponibil"}
+                if status == "error" else None
+            ),
+        }
+
+    def finish_ontology_load(self, launch):
+        launch.assert_called_once()
+        job, operation = launch.call_args.args
+        self.assertEqual("ontology", job)
+
+        self.app.busy = job
+        result = operation(
+            threading.Event(),
+            lambda *_args: None,
+        )
+        self.app._handle_event("result", (job, result))
+        self.app._handle_event("done", None)
+        return result
+
+
 
     def test_navigation_selection_and_optional_context(self):
         self.assertEqual(len(self.app.tabs.tabs()), 4)
@@ -700,6 +774,116 @@ class WorkflowGUITest(unittest.TestCase):
             self.app._close()
 
         destroy.assert_not_called()
+
+
+    def test_loading_ontology_checks_it_before_context_preparation(self):
+        self.import_frames()
+        self.app.use_ontology_var.set(True)
+
+        with (
+            patch(
+                "gui.workflow_app.filedialog.askopenfilename",
+                return_value=str(self.ontology),
+            ),
+            patch.object(self.app, "_launch") as launch,
+        ):
+            self.app._choose_ontology()
+
+        self.assertIsNone(self.app.ontology_check)
+        self.assertIsNone(self.app.ontology_context)
+        self.assertEqual(
+            "disabled",
+            str(self.app.generate_context_button["state"]),
+        )
+        self.assertEqual(0, self.ontology_reasoner.call_count)
+
+        self.finish_ontology_load(launch)
+
+        self.assertEqual(1, self.ontology_reasoner.call_count)
+        self.assertEqual(
+            "consistent", self.app.ontology_check["status"]
+        )
+        self.assertEqual(
+            "normal",
+            str(self.app.generate_context_button["state"]),
+        )
+        self.assertIsNone(self.app.ontology_context)
+
+    def test_unsatisfiable_classes_warn_but_allow_continuation(self):
+        self.import_frames()
+        self.unsatisfiable_classes = [
+            "urn:test:ImpossibleA",
+            "urn:test:ImpossibleB",
+        ]
+        self.prepare_context()
+
+        self.assertEqual(
+            "", self.app._ontology_blocker(required=True)
+        )
+        self.assertEqual(
+            "normal", str(self.app.describe_button["state"])
+        )
+        self.assertEqual(
+            "normal",
+            str(self.app.generate_context_button["state"]),
+        )
+        self.assertIn(
+            "2 clase nesatisfiabile",
+            self.app.ontology_check_label.cget("text"),
+        )
+
+        details = self.app.ontology_check_widget.get(
+            "1.0", "end"
+        )
+        self.assertIn("urn:test:ImpossibleA", details)
+        self.assertIn(
+            "nu a furnizat justificări detaliate",
+            details,
+        )
+
+    def test_inconsistent_or_failed_check_blocks_ontology_flow(self):
+        self.prepare_identity_session()
+
+        for status, message in (
+            ("inconsistent", "Contradicție raportată de reasoner."),
+            ("error", "Java indisponibil"),
+        ):
+            with self.subTest(status=status):
+                self.reference_status = status
+
+                with patch.object(self.app, "_launch") as launch:
+                    self.app._load_ontology_path(
+                        self.ontology,
+                        force=True,
+                    )
+                self.finish_ontology_load(launch)
+
+                self.assertIsNone(self.app.ontology_context)
+                self.assertFalse(self.app._can_open_ontology())
+                self.assertEqual(
+                    "disabled",
+                    str(self.app.generate_context_button["state"]),
+                )
+                self.assertIn(
+                    message,
+                    self.app.ontology_check_widget.get("1.0", "end"),
+                )
+
+                with patch.object(self.app, "_launch") as launch:
+                    self.app._generate_context()
+                launch.assert_not_called()
+
+                self.app.use_ontology_var.set(False)
+
+                with (
+                    patch("gui.workflow_app.create_strategy") as strategy,
+                    patch("gui.workflow_app.messagebox.showerror"),
+                    patch.object(self.app, "_launch") as launch,
+                ):
+                    self.app._describe()
+
+                strategy.assert_not_called()
+                launch.assert_not_called()
 
 
 
