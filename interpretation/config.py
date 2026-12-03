@@ -22,9 +22,7 @@ DEFAULT_MODELS = {
 DEFAULT_LANGUAGE = "Romanian"
 
 # Pentru descriere fără context de domeniu, folosește "".
-DEFAULT_DOMAIN_CONTEXT = (
-    "Traditional egg decorating (încondeierea ouălor)"
-)
+DEFAULT_DOMAIN_CONTEXT = ""
 
 # Interval minim între începuturile a două cereri consecutive.
 DEFAULT_MIN_REQUEST_INTERVAL_SECONDS = 13.0
