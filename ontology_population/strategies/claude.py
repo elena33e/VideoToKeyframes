@@ -48,20 +48,24 @@ class ClaudeClient(GenerationStrategy):
         self,
         *,
         system_prompt: str,
-        ontology_turtle: str,
+        ontology_turtle: str | None,
         user_prompt: str,
     ) -> GenerationResponse:
+        system: list[dict[str, object]] = [
+            {"type": "text", "text": system_prompt},
+        ]
+
+        if ontology_turtle is not None:
+            system.append({
+                "type": "text",
+                "text": "Ontologia furnizată în Turtle:\n" + ontology_turtle,
+                "cache_control": {"type": "ephemeral"},
+            })
+
         payload = {
             "model": self.model,
             "max_tokens": self._max_output_tokens,
-            "system": [
-                {"type": "text", "text": system_prompt},
-                {
-                    "type": "text",
-                    "text": "Ontologia furnizată în Turtle:\n" + ontology_turtle,
-                    "cache_control": {"type": "ephemeral"},
-                },
-            ],
+            "system": system,
             "messages": [{"role": "user", "content": user_prompt}],
         }
         try:
@@ -89,22 +93,42 @@ class ClaudeClient(GenerationStrategy):
             message = error.get("message") if isinstance(error, dict) else None
             detail = message if isinstance(message, str) else response.reason_phrase
             detail = detail.replace(self._api_key, "[CHEIE ASCUNSĂ]")[:500]
-            raise ClaudeError(f"Claude a răspuns cu HTTP {response.status_code}: {detail}")
+            raise ClaudeError.from_body(
+                f"Claude a răspuns cu HTTP {response.status_code}: {detail}",
+                body,
+                invalid_response=False,
+            )
 
         if not isinstance(body, dict):
-            raise ClaudeError("Claude nu a returnat un obiect JSON.")
-
-        stop_details = body.get("stop_details")
-        if isinstance(stop_details, dict) and stop_details.get("type") == "refusal":
-            raise ClaudeError("Claude a refuzat cererea.")
+            raise ClaudeError.from_body(
+                "Claude nu a returnat un obiect JSON.",
+                body,
+            )
 
         stop_reason = body.get("stop_reason")
+        stop_details = body.get("stop_details")
+
+        if isinstance(stop_details, dict) and stop_details.get("type") == "refusal":
+            raise ClaudeError.from_body(
+                "Claude a refuzat cererea.",
+                body,
+                finish_reason=stop_reason,
+            )
+
         if stop_reason != "end_turn":
-            raise ClaudeError(f"Răspuns Claude incomplet: stop_reason={stop_reason!r}.")
+            raise ClaudeError.from_body(
+                f"Răspuns Claude incomplet: stop_reason={stop_reason!r}.",
+                body,
+                finish_reason=stop_reason,
+            )
 
         content = body.get("content")
         if not isinstance(content, list):
-            raise ClaudeError("Lipsește conținutul răspunsului Claude.")
+            raise ClaudeError.from_body(
+                "Lipsește conținutul răspunsului Claude.",
+                body,
+                finish_reason=stop_reason,
+            )
         text = "".join(
             block["text"]
             for block in content
@@ -121,6 +145,10 @@ class ClaudeClient(GenerationStrategy):
             or not isinstance(model, str) or not model
             or not isinstance(usage, dict)
         ):
-            raise ClaudeError("Răspunsul Claude nu conține textul sau metadatele așteptate.")
+            raise ClaudeError.from_body(
+                "Răspunsul Claude nu conține textul sau metadatele așteptate.",
+                body,
+                finish_reason=stop_reason,
+            )
 
         return GenerationResponse(text=text, message_id=message_id, model=model, usage=usage)

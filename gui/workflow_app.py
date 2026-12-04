@@ -59,6 +59,12 @@ from ontology.context import build_context_from_source
 from gui.ontology.window import OntologyWindow, ontology_description
 from reasoning.cache import ReasoningCache
 from reasoning.service import ENGINES
+from ontology_population.review import ReviewFrame
+from ontology_population.revision import GraphRevision
+from ontology_population.state import (
+    PopulationState,
+    prepare_population_state,
+)
 
 STATUS_LABELS = {
     "pending": "Nedescris",
@@ -93,6 +99,7 @@ class WorkflowGUI:
         self.ontology_window: OntologyWindow | None = None
         self.identity_window: IdentityReviewWindow | None = None
         self.session_context: SessionContext | None = None
+        self.population_state: PopulationState | None = None
         self.session_context_dirty = False
         self.identity_criteria: dict[URIRef, IdentityCriteria] = {}
         self._identity_protected_paths: set[Path] = set()
@@ -2228,14 +2235,46 @@ class WorkflowGUI:
         return context
 
     def _receive_population_report(
-        self,
-        report: dict,
-        ontology_source: OntologySource,
+            self,
+            report: dict,
+            ontology_source: OntologySource,
+            frames: list[ReviewFrame] | None = None,
+            revisions: dict[str, GraphRevision] | None = None,
     ) -> SessionContext:
-        """Integrează propunerile în contextul folosit acum de GUI."""
+        """Integrează propunerile și activează grafurile grupului."""
+        if (frames is None) != (revisions is None):
+            raise ValueError(
+                "Cadrele și reviziile trebuie furnizate împreună."
+            )
+
         context = self._current_population_context()
+        prepared_state = self.population_state
+
+        if frames is not None:
+            prepared_state = prepare_population_state(
+                frames,
+                revisions,
+                context=context,
+                ontology_source=ontology_source,
+                previous=self.population_state,
+            )
+
+            if (
+                    self.ontology_source is None
+                    or not prepared_state.matches(
+                context,
+                self.ontology_source,
+            )
+            ):
+                raise ValueError(
+                    "Ontologia activă s-a schimbat "
+                    "după pornirea populării."
+                )
+
         previous_size = len(context.dataset)
 
+        # Validarea raportului există deja în această funcție.
+        # Dacă eșuează, starea pregătită nu devine activă.
         record_population_report(
             context,
             report,
@@ -2243,15 +2282,16 @@ class WorkflowGUI:
         )
 
         self.session_context = context
+        self.population_state = prepared_state
 
         if len(context.dataset) != previous_size:
             self.session_context_dirty = True
 
             identity = self.identity_window
             if (
-                identity is not None
-                and identity.winfo_exists()
-                and identity.context is context
+                    identity is not None
+                    and identity.winfo_exists()
+                    and identity.context is context
             ):
                 identity.dirty = True
 

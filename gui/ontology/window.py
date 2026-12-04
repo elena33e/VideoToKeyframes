@@ -33,8 +33,10 @@ from ontology_population.strategies.openai import OpenAIClient
 from ontology_population.review import (
     prepare_review_ontology,
     build_review_frames,
+    ReviewFrame
 )
 from ontology_population.session import iter_population_reports
+from ontology_population.revision import GraphRevision
 from ontology.reader import OntologySource
 from ontology.loader import load_ontology_source
 from reasoning.service import ENGINES
@@ -176,7 +178,13 @@ class OntologyWindow(ttk.Frame):
             session_context: SessionContext | None = None,
             get_session_context: Callable[[], SessionContext] | None = None,
             on_population_report: Callable[
-                                      [dict[str, Any], OntologySource], SessionContext
+                                      [
+                                          dict[str, Any],
+                                          OntologySource,
+                                          list[ReviewFrame],
+                                          dict[str, GraphRevision],
+                                      ],
+                                      SessionContext,
                                   ] | None = None,
     ) -> None:
         super().__init__(parent, padding=12)
@@ -782,18 +790,22 @@ class OntologyWindow(ttk.Frame):
         else:
             self.events.put(("done", None))
 
-
     def _record_report(
-        self,
-        report: dict[str, Any],
-        ontology_source: OntologySource,
+            self,
+            report: dict[str, Any],
+            ontology_source: OntologySource,
+            frames: list[ReviewFrame],
+            revisions: dict[str, GraphRevision],
     ) -> None:
         if self.on_population_report is None:
             return
 
         try:
             self.session_context = self.on_population_report(
-                report, ontology_source
+                report,
+                ontology_source,
+                frames,
+                revisions,
             )
         except Exception as exc:
             # Rezultatele rămân disponibile în revizie.
@@ -827,7 +839,6 @@ class OntologyWindow(ttk.Frame):
 
         elif kind == "batch":
             frames, report, ontology_source, engine = payload
-            self._record_report(report, ontology_source)
 
             if self.received == 0 or self.review is None:
                 if self.review is not None:
@@ -849,6 +860,12 @@ class OntologyWindow(ttk.Frame):
             else:
                 self.review.add_frames(frames)
 
+            self._record_report(
+                report,
+                ontology_source,
+                frames,
+                self.review.revisions,
+            )
             self.review.set_automatic_pending(
                 frame.analysis_id for frame in frames
             )

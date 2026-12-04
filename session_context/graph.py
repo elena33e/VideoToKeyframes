@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import quote
 from dataclasses import replace
 
-from rdflib import Dataset, Namespace, URIRef
+from rdflib import Dataset, Namespace, RDF, URIRef
 
 from interpretation.config import (
     OBSERVATION_BASE_IRI,
@@ -201,3 +201,61 @@ def entities_for_frame(
         if isinstance(entity, URIRef)
     }
     return tuple(sorted(entities, key=str))
+
+def occurrence_frames(
+    context: SessionContext,
+) -> dict[URIRef, str]:
+    """Indexează aparițiile după cadrul sursă."""
+    owners = {}
+    graph = context.observations
+
+    for frame_id in context.frame_iris:
+        for occurrence in entities_for_frame(context, frame_id):
+            if (
+                occurrence in owners
+                or (occurrence, RDF.type, OBS.EntityObservation) not in graph
+            ):
+                raise ValueError(
+                    "Apariție invalidă sau prezentă în mai multe cadre."
+                )
+
+            owners[occurrence] = frame_id
+
+    return owners
+
+
+def observation_sources_for_occurrence(
+    context: SessionContext,
+    occurrence: URIRef,
+) -> frozenset[URIRef]:
+    """Recuperează sursele observaționale direct legate de o apariție."""
+    graph = context.observations
+
+    if (
+        not isinstance(occurrence, URIRef)
+        or (occurrence, RDF.type, OBS.EntityObservation) not in graph
+    ):
+        raise ValueError("Apariție observațională invalidă.")
+
+    sources = {occurrence}
+
+    sources.update(
+        node
+        for node in graph.objects(occurrence, OBS.characteristics)
+        if isinstance(node, URIRef)
+        and (node, RDF.type, OBS.CharacteristicObservation) in graph
+    )
+
+    for predicate, kind in (
+        (OBS.subject, OBS.RelationObservation),
+        (OBS.object, OBS.RelationObservation),
+        (OBS.participants, OBS.ActionObservation),
+    ):
+        sources.update(
+            node
+            for node in graph.subjects(predicate, occurrence)
+            if isinstance(node, URIRef)
+            and (node, RDF.type, kind) in graph
+        )
+
+    return frozenset(sources)

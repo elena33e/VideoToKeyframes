@@ -1114,5 +1114,53 @@ class PopulationContextGUITest(unittest.TestCase):
         )
         self.reasoner_mock.assert_not_called()
 
+    def test_population_revisions_survive_window_closing(self):
+        review = self.checked_review()
+        state = self.app.population_state
+        context = self.app._current_population_context()
+
+        self.assertIsNotNone(state)
+        entries = state.frames_for(context, self.source)
+        self.assertEqual(len(review.frames), len(entries))
+
+        for entry in entries:
+            self.assertIs(
+                review.revisions[entry.source.analysis_id],
+                entry.revision,
+            )
+
+        self.window.close()
+        self.assertFalse(self.window.winfo_exists())
+
+        self.assertIs(state, self.app.population_state)
+        self.assertEqual(
+            entries,
+            state.frames_for(context, self.source),
+        )
+
+    def test_report_failure_does_not_activate_prepared_population(self):
+        before = set(self.context.dataset.quads(
+            (None, None, None, None)
+        ))
+        self.assertIsNone(self.app.population_state)
+
+        self.generate()
+
+        with patch(
+            "gui.workflow_app.record_population_report",
+            side_effect=ValueError("Raport respins pentru test."),
+        ):
+            self.finish_generation()
+
+        self.assertIsNone(self.app.population_state)
+        self.assertEqual(
+            before,
+            set(self.context.dataset.quads(
+                (None, None, None, None)
+            )),
+        )
+        self.assertTrue(self.window.context_errors)
+        self.assertIsNotNone(self.window.review)
+
 if __name__ == "__main__":
     unittest.main()

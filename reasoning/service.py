@@ -17,7 +17,7 @@ from ontology.loader import graph_sha256
 ENGINES = ("hermit", "pellet")
 
 
-def _append_graph(destination: Graph, source: Graph) -> None:
+def append_graph(destination: Graph, source: Graph) -> None:
     # Blank nodes din documente diferite trebuie să rămână distincte.
     blank_nodes = {}
 
@@ -44,14 +44,14 @@ def _prepare_input(
         )
 
     graph = Graph()
-    _append_graph(graph, source.effective_graph)
+    append_graph(graph, source.effective_graph)
 
     if candidate is not None:
         if any(candidate.triples((None, OWL.imports, None))):
             raise ValueError(
                 "Mini-graful nu poate introduce importuri suplimentare."
             )
-        _append_graph(graph, candidate)
+        append_graph(graph, candidate)
 
     # Importurile sunt deja încărcate. Copia de execuție nu face
     # alte descărcări, iar graful original rămâne nemodificat.

@@ -8,16 +8,92 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-from owlready2 import World
+from owlready2 import Ontology, World
 from rdflib import Graph, OWL, RDF, URIRef
 from rdflib.compare import to_canonical_graph
 from rdflib.util import guess_format
 
 from ontology.reader import OntologySource, read_ontology_source
+from contextlib import ExitStack
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+
+_LOADER_VERSION = "ontology-loader-v2"
 
 
 class OntologyLoadError(ValueError):
     """Ontologia sau unul dintre importuri nu poate fi încărcat."""
+
+
+class _FileOntology(Ontology):
+    """Încarcă URI-uri file: prin conversia standard a platformei."""
+
+    def __init__(self, world, base_iri, name=None):
+        parsed = urlsplit(base_iri)
+        self._local_path = None
+
+        if parsed.scheme == "file":
+            location = parsed.path
+
+            if (
+                parsed.netloc
+                and parsed.netloc.lower() != "localhost"
+            ):
+                location = f"//{parsed.netloc}{location}"
+
+            self._local_path = Path(url2pathname(location))
+
+        super().__init__(world, base_iri, name)
+
+    def load(
+        self,
+        only_local=False,
+        fileobj=None,
+        reload=False,
+        reload_if_newer=False,
+        url=None,
+        **args,
+    ):
+        with ExitStack() as files:
+            if (
+                self._local_path is not None
+                and fileobj is None
+                and url is None
+                and (not self.loaded or reload)
+            ):
+                last_update = self.graph.get_last_update_time()
+
+                if reload_if_newer:
+                    reload = (
+                        reload
+                        or self._local_path.stat().st_mtime
+                        > last_update
+                    )
+                    reload_if_newer = False
+
+                if reload or last_update == 0.0:
+                    fileobj = files.enter_context(
+                        self._local_path.open("rb")
+                    )
+
+            return super().load(
+                only_local=only_local,
+                fileobj=fileobj,
+                reload=reload,
+                reload_if_newer=reload_if_newer,
+                url=url,
+                **args,
+            )
+
+
+class _OntologyWorld(World):
+    """Aplică același încărcător tuturor importurilor acestui World."""
+
+    def get_ontology(self, base_iri, OntologyClass=None):
+        return super().get_ontology(
+            base_iri,
+            OntologyClass=OntologyClass or _FileOntology,
+        )
 
 
 @dataclass(frozen=True)
@@ -47,18 +123,11 @@ def graph_sha256(graph: Graph) -> str:
     return sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
-def load_ontology(
+def _read_source(
     path: str | Path,
-    *,
-    rdf_format: str | None = None,
-    cache_dir: str | Path = ".cache/ontologies",
-    refresh_imports: bool = False,
-) -> LoadedOntology:
-    """Încarcă sursa și importurile fără executarea unui reasoner.
-
-    Cache-ul păstrează baza Owlready2 după o încărcare completă.
-    refresh_imports=True pornește dintr-o bază goală.
-    """
+    rdf_format: str | None,
+    cached_source: OntologySource | None = None,
+) -> OntologySource:
     source_path = Path(path).expanduser().resolve()
     selected_format = rdf_format or guess_format(source_path.name)
 
@@ -67,11 +136,83 @@ def load_ontology(
             "Format RDF necunoscut. Specifică rdf_format."
         )
 
-    source = read_ontology_source(
+    return read_ontology_source(
         source_path,
         rdf_format=selected_format,
+        cached_source=cached_source,
     )
 
+
+def _import_iris(graph: Graph) -> tuple[str, ...]:
+    values = set(graph.objects(None, OWL.imports))
+
+    if any(not isinstance(value, URIRef) for value in values):
+        raise OntologyLoadError(
+            "Fiecare owl:imports trebuie să indice un IRI."
+        )
+
+    return tuple(sorted(str(value) for value in values))
+
+
+def _collect_documents(
+    world: World,
+    root,
+    root_graph: Graph,
+) -> tuple[Graph, tuple[LoadedDocument, ...]]:
+    """Încarcă fiecare import declarat și colectează fiecare document o dată."""
+    pending = [(root, _import_iris(root_graph))]
+    visited: set[int] = set()
+    merged = Graph()
+    documents = []
+
+    while pending:
+        onto, required_imports = pending.pop()
+        identity = id(onto)
+
+        if identity in visited:
+            continue
+        visited.add(identity)
+
+        buffer = BytesIO()
+        onto.save(file=buffer, format="rdfxml")
+        document = Graph().parse(
+            data=buffer.getvalue(),
+            format="xml",
+            publicID=onto.base_iri,
+        )
+
+        imports = tuple(sorted(
+            set(required_imports) | set(_import_iris(document))
+        ))
+
+        for imported_iri in imports:
+            # load() reutilizează documentele deja încărcate în acest World.
+            imported = world.get_ontology(imported_iri).load()
+            pending.append((imported, ()))
+
+        # Parsarea separată păstrează blank nodes distincte între documente.
+        for triple in document:
+            merged.add(triple)
+
+        for prefix, namespace in document.namespaces():
+            merged.bind(prefix, namespace)
+
+        documents.append(LoadedDocument(
+            iri=onto.base_iri,
+            triples=len(document),
+            graph_sha256=graph_sha256(document),
+            imports=imports,
+        ))
+
+    return merged, tuple(sorted(documents, key=lambda item: item.iri))
+
+
+def _load_source(
+    source: OntologySource,
+    *,
+    cache_dir: str | Path,
+    refresh_imports: bool,
+) -> LoadedOntology:
     ontology_iris = sorted({
         str(iri)
         for iri in source.graph.subjects(RDF.type, OWL.Ontology)
@@ -95,24 +236,17 @@ def load_ontology(
 
     cache_key = sha256(
         (
-            f"ontology-loader-v1\n{version('owlready2')}\n"
-            f"{source.path}\n{source.source_sha256}"
+            f"{_LOADER_VERSION}\n{version('owlready2')}\n"
+            f"{source.path}\n{source.rdf_format}\n"
+            f"{source.source_sha256}"
         ).encode("utf-8")
     ).hexdigest()
 
     cache_path = cache_root / f"{cache_key}.sqlite3"
     cache_used = cache_path.is_file() and not refresh_imports
-
-    # RDFLib rezolvă IRI-urile relative față de sursa originală.
-    # Conversia permite și încărcarea surselor Turtle în Owlready2.
-    payload = source.graph.serialize(
-        format="xml",
-        encoding="utf-8",
-    )
+    payload = source.graph.serialize(format="xml", encoding="utf-8")
 
     try:
-        # Lucrăm pe o copie. Dacă încărcarea eșuează,
-        # cache-ul anterior rămâne disponibil.
         with TemporaryDirectory(
             prefix="ontology_load_",
             dir=cache_root,
@@ -122,65 +256,30 @@ def load_ontology(
             if cache_used:
                 copyfile(cache_path, working_path)
 
-            world = World(filename=str(working_path))
+            world = _OntologyWorld(filename=str(working_path))
 
             try:
-                # Owlready2 încarcă recursiv importurile declarate.
                 root = world.get_ontology(root_iri).load(
                     fileobj=BytesIO(payload),
                     reload=True,
                 )
-
-                documents = []
-                merged = Graph()
-
-                for onto in sorted(
-                    root.indirectly_imported_ontologies(),
-                    key=lambda item: item.base_iri,
-                ):
-                    buffer = BytesIO()
-                    onto.save(file=buffer, format="rdfxml")
-
-                    document = Graph().parse(
-                        data=buffer.getvalue(),
-                        format="xml",
-                        publicID=onto.base_iri,
-                    )
-
-                    # Parsarea separată păstrează blank nodes distincte
-                    # între documente.
-                    for triple in document:
-                        merged.add(triple)
-
-                    for prefix, namespace in document.namespaces():
-                        merged.bind(prefix, namespace)
-
-                    documents.append(LoadedDocument(
-                        iri=onto.base_iri,
-                        triples=len(document),
-                        graph_sha256=graph_sha256(document),
-                        imports=tuple(sorted({
-                            str(iri)
-                            for iri in document.objects(
-                                None, OWL.imports
-                            )
-                        })),
-                    ))
-
+                merged, documents = _collect_documents(
+                    world,
+                    root,
+                    source.graph,
+                )
                 closure_hash = graph_sha256(merged)
                 world.save()
-
             finally:
                 world.close()
 
-            # Înlocuim cache-ul numai după încărcarea completă.
+            # Publicăm cache-ul numai după încărcarea întregii închideri.
             working_path.replace(cache_path)
 
-        # Grafurile RDFLib returnate sunt independente de World-ul închis.
         return LoadedOntology(
             source=source,
             graph=merged,
-            documents=tuple(documents),
+            documents=documents,
             closure_sha256=closure_hash,
             cache_path=cache_path,
             cache_used=cache_used,
@@ -193,6 +292,21 @@ def load_ontology(
         ) from exc
 
 
+def load_ontology(
+    path: str | Path,
+    *,
+    rdf_format: str | None = None,
+    cache_dir: str | Path = ".cache/ontologies",
+    refresh_imports: bool = False,
+) -> LoadedOntology:
+    """Încarcă sursa și importurile fără executarea unui reasoner."""
+    return _load_source(
+        _read_source(path, rdf_format),
+        cache_dir=cache_dir,
+        refresh_imports=refresh_imports,
+    )
+
+
 def load_ontology_source(
     path: str | Path,
     *,
@@ -202,17 +316,7 @@ def load_ontology_source(
     refresh_imports: bool = False,
 ) -> OntologySource:
     """Întoarce sursa originală împreună cu importurile rezolvate."""
-    source_path = Path(path).expanduser().resolve()
-    selected_format = rdf_format or guess_format(source_path.name)
-
-    if selected_format is None:
-        raise OntologyLoadError("Format RDF necunoscut.")
-
-    source = read_ontology_source(
-        source_path,
-        rdf_format=selected_format,
-        cached_source=cached_source,
-    )
+    source = _read_source(path, rdf_format, cached_source)
 
     if (
         source is cached_source
@@ -221,9 +325,8 @@ def load_ontology_source(
     ):
         return source
 
-    loaded = load_ontology(
-        source_path,
-        rdf_format=selected_format,
+    loaded = _load_source(
+        source,
         cache_dir=cache_dir,
         refresh_imports=refresh_imports,
     )
