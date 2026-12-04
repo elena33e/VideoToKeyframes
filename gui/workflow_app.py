@@ -65,6 +65,10 @@ from ontology_population.state import (
     PopulationState,
     prepare_population_state,
 )
+from session_context.identity.confirmation import (
+    PreparedIdentityConfirmation,
+    apply_identity_confirmation,
+)
 
 STATUS_LABELS = {
     "pending": "Nedescris",
@@ -2297,6 +2301,41 @@ class WorkflowGUI:
 
         return context
 
+    def _receive_identity_confirmation(
+            self,
+            prepared: PreparedIdentityConfirmation,
+    ) -> tuple[URIRef, ...]:
+        blocker = self._ontology_blocker(required=True)
+        if blocker:
+            raise ValueError(blocker)
+
+        context = self._current_population_context()
+        population = self.population_state
+        source = self.ontology_source
+
+        if population is None or source is None:
+            raise ValueError("Ontologia sau grafurile populate nu mai sunt disponibile.")
+
+        decisions = apply_identity_confirmation(
+            prepared,
+            context=context,
+            population=population,
+            ontology_source=source,
+        )
+        self.session_context = context
+
+        if decisions:
+            self.session_context_dirty = True
+            identity = self.identity_window
+            if (
+                    identity is not None
+                    and identity.winfo_exists()
+                    and identity.context is context
+            ):
+                identity.dirty = True
+
+        return decisions
+
     def _can_open_ontology(self) -> bool:
         return (
                 not self.busy
@@ -2377,6 +2416,8 @@ class WorkflowGUI:
             verified_ontology=self.ontology_source,
             reasoning_cache=self.reasoning_cache,
             engine=self.ontology_engine_var.get(),
+            get_population_state=lambda: self.population_state,
+            on_identity_confirmation=self._receive_identity_confirmation,
         )
 
         if self.ontology_path is not None:
