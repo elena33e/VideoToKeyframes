@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import tests.ontology_population.test_population_sources as fixtures
@@ -31,6 +31,7 @@ from session_context.persistence import (
     load_session_context,
     save_session_context,
 )
+from ontology_population.state import prepare_population_state
 
 class PopulationContextTest(unittest.TestCase):
     def setUp(self):
@@ -351,6 +352,76 @@ class PopulationContextTest(unittest.TestCase):
         self.assertEqual(set(records) - {bad}, set(valid))
         self.assertEqual({bad}, set(issues))
         self.assertEqual(before, self.quads())
+
+
+    def prepared_population(self):
+        frames = build_review_frames(self.session, self.report)
+        revisions = {
+            frame.analysis_id: GraphRevision(frame.graph)
+            for frame in frames
+        }
+        state = prepare_population_state(
+            frames,
+            revisions,
+            context=self.context,
+            ontology_source=self.ontology,
+        )
+        return state, frames, revisions
+
+    def test_population_state_keeps_existing_revisions(self):
+        state, frames, revisions = self.prepared_population()
+        entries = state.frames_for(self.context, self.ontology)
+
+        self.assertEqual(len(frames), len(entries))
+
+        for entry, frame in zip(entries, frames, strict=True):
+            self.assertIs(frame, entry.source)
+            self.assertIs(
+                revisions[frame.analysis_id],
+                entry.revision,
+            )
+
+    def test_population_state_rejects_stale_inputs(self):
+        state, _, _ = self.prepared_population()
+
+        cases = (
+            (
+                replace(self.context, source_sha256="f" * 64),
+                self.ontology,
+            ),
+            (
+                self.context,
+                replace(self.ontology, closure_sha256="f" * 64),
+            ),
+        )
+
+        for context, ontology in cases:
+            with self.subTest(context=context, ontology=ontology):
+                with self.assertRaises(ValueError):
+                    state.frames_for(context, ontology)
+
+    def test_invalid_group_preserves_previous_population_state(self):
+        state, frames, revisions = self.prepared_population()
+        before = state.frames_for(self.context, self.ontology)
+        quads = self.quads()
+
+        with self.assertRaises(ValueError):
+            prepare_population_state(
+                [
+                    frames[0],
+                    replace(frames[1], session_id="another-session"),
+                ],
+                revisions,
+                context=self.context,
+                ontology_source=self.ontology,
+                previous=state,
+            )
+
+        self.assertEqual(
+            before,
+            state.frames_for(self.context, self.ontology),
+        )
+        self.assertEqual(quads, self.quads())
 
 
 if __name__ == "__main__":

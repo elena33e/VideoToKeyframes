@@ -26,6 +26,8 @@ from session_context.identity.analysis import (
 from .strategies.base import GenerationStrategy
 from .config import MAX_BATCH_SIZE, POPULATION_BASE_IRI
 from .prompting import PROMPT_VERSION, SYSTEM_PROMPT
+from .bindings import source_individual_iri
+from .strategies.json_response import load_generation_json
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
 
@@ -141,31 +143,11 @@ def _prepare_observation(
     return observation.model_dump(mode="json"), references
 
 
-def _unique_json_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Cheie JSON duplicată: {key!r}.")
-        result[key] = value
-    return result
-
-
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"Valoare JSON nevalidă: {value}.")
-
 
 def _read_graphs(
-    text: str,
+    document: Any,
     expected_iris: set[str],
 ) -> dict[str, dict[str, Any]]:
-    try:
-        document = json.loads(
-            text,
-            object_pairs_hook=_unique_json_members,
-            parse_constant=_reject_json_constant,
-        )
-    except ValueError as exc:
-        raise PopulationError(f"Modelul a returnat JSON nevalid. {exc}") from exc
 
     if not isinstance(document, dict) or set(document) - {"@context", "@graph"}:
         raise PopulationError(
@@ -361,7 +343,7 @@ def _population_context(
 
 
 def _read_population_response(
-    text: str,
+    document: Any,
     *,
     expected_graphs: set[str],
     expected_occurrences: set[str],
@@ -369,12 +351,6 @@ def _read_population_response(
     ontology: Graph,
 ) -> PopulationResponse:
     try:
-        document = json.loads(
-            text,
-            object_pairs_hook=_unique_json_members,
-            parse_constant=_reject_json_constant,
-        )
-
         if (
             not isinstance(document, dict)
             or set(document) != {
@@ -388,14 +364,7 @@ def _read_population_response(
                 "characteristic_selection și identity_analysis."
             )
 
-        graphs = _read_graphs(
-            json.dumps(
-                document["graphs"],
-                ensure_ascii=False,
-                allow_nan=False,
-            ),
-            expected_graphs,
-        )
+        graphs = _read_graphs(document["graphs"], expected_graphs)
 
         selection = check_selection_proposal(
             CharacteristicSelectionProposal.model_validate(
@@ -533,14 +502,11 @@ def _prepare_reference_transport(
 def _restore_reference_transport(
     text: str,
     aliases: dict[str, str],
-) -> str:
+) -> Any:
     """Restaurează câmpurile de referință, păstrând textele originale."""
     try:
-        document = json.loads(
-            text,
-            object_pairs_hook=_unique_json_members,
-            parse_constant=_reject_json_constant,
-        )
+        document = load_generation_json(text)
+
     except ValueError as exc:
         raise PopulationError(
             f"Modelul a returnat JSON nevalid. {exc}"
@@ -581,12 +547,7 @@ def _restore_reference_transport(
             if key in document:
                 document[key] = restore(document[key])
 
-    return json.dumps(
-        document,
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-    )
+    return document
 
 
 def populate_batch(
@@ -659,9 +620,9 @@ def populate_batch(
         instance_prefix = f"{graph_iri}:instance:"
 
         entity_iris = {
-            entity["id"]: (
-                f"{instance_prefix}source:"
-                f"{quote(entity['id'], safe='')}"
+            entity["id"]: source_individual_iri(
+                graph_iri,
+                entity["id"],
             )
             for entity in observation["entities"]
         }

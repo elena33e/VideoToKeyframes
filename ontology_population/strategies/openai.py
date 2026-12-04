@@ -46,22 +46,32 @@ class OpenAIClient(GenerationStrategy):
         self,
         *,
         system_prompt: str,
-        ontology_turtle: str,
+        ontology_turtle: str | None,
         user_prompt: str,
     ) -> GenerationResponse:
-        ontology_text = "Ontologia furnizată în Turtle:\n" + ontology_turtle
-        ontology_content: str | list[dict[str, object]] = ontology_text
+        messages: list[dict[str, object]] = [
+            {"role": "developer", "content": system_prompt},
+        ]
         cache_settings = {}
 
-        if self.model == "gpt-6.1-sol":
-            ontology_content = [
-                {
-                    "type": "text",
-                    "text": ontology_text,
-                    "prompt_cache_breakpoint": {"mode": "explicit"},
-                },
-            ]
-            cache_settings["prompt_cache_options"] = {"mode": "explicit"}
+        if ontology_turtle is not None:
+            ontology_text = "Ontologia furnizată în Turtle:\n" + ontology_turtle
+            ontology_content: str | list[dict[str, object]] = ontology_text
+
+            if self.model == "gpt-6.1-sol":
+                ontology_content = [
+                    {
+                        "type": "text",
+                        "text": ontology_text,
+                        "prompt_cache_breakpoint": {"mode": "explicit"},
+                    },
+                ]
+                cache_settings["prompt_cache_options"] = {"mode": "explicit"}
+
+            messages.append({"role": "user", "content": ontology_content})
+            user_prompt = "Observațiile în JSON:\n" + user_prompt
+
+        messages.append({"role": "user", "content": user_prompt})
 
         payload = {
             "model": self.model,
@@ -69,14 +79,7 @@ class OpenAIClient(GenerationStrategy):
             "response_format": {"type": "json_object"},
             "store": False,
             **cache_settings,
-            "messages": [
-                {"role": "developer", "content": system_prompt},
-                {"role": "user", "content": ontology_content},
-                {
-                    "role": "user",
-                    "content": "Observațiile în JSON:\n" + user_prompt,
-                },
-            ],
+            "messages": messages,
         }
 
         try:
@@ -101,38 +104,52 @@ class OpenAIClient(GenerationStrategy):
             message = error.get("message") if isinstance(error, dict) else None
             detail = message if isinstance(message, str) else response.reason_phrase
             detail = detail.replace(self._api_key, "[CHEIE ASCUNSĂ]")[:500]
-            raise GenerationError(
-                f"OpenAI a răspuns cu HTTP {response.status_code}: {detail}"
+            raise GenerationError.from_body(
+                f"OpenAI a răspuns cu HTTP {response.status_code}: {detail}",
+                body,
+                invalid_response=False,
             )
 
         choices = body.get("choices") if isinstance(body, dict) else None
         if not isinstance(choices, list) or len(choices) != 1:
-            raise GenerationError(
-                "Răspunsul OpenAI trebuie să conțină un singur rezultat."
+            raise GenerationError.from_body(
+                "Răspunsul OpenAI trebuie să conțină un singur rezultat.",
+                body,
             )
 
         choice = choices[0]
+        finish_reason = (
+            choice.get("finish_reason") if isinstance(choice, dict) else None
+        )
         message = choice.get("message") if isinstance(choice, dict) else None
+
         if not isinstance(message, dict):
-            raise GenerationError("Lipsește mesajul generat de OpenAI.")
-        if message.get("refusal"):
-            raise GenerationError("OpenAI a refuzat cererea.")
-
-        finish_reason = choice.get("finish_reason")
-        if finish_reason != "stop":
-            usage = body.get("usage")
-            usage = usage if isinstance(usage, dict) else {}
-
-            completion_details = usage.get("completion_tokens_details")
-            completion_details = (
-                completion_details
-                if isinstance(completion_details, dict)
-                else {}
+            raise GenerationError.from_body(
+                "Lipsește mesajul generat de OpenAI.",
+                body,
+                finish_reason=finish_reason,
             )
 
+        if message.get("refusal"):
+            raise GenerationError.from_body(
+                "OpenAI a refuzat cererea.",
+                body,
+                finish_reason=finish_reason,
+            )
+
+        if finish_reason != "stop":
+            failure = GenerationError.from_body(
+                f"Răspuns OpenAI incomplet: finish_reason={finish_reason!r}.",
+                body,
+                finish_reason=finish_reason,
+            )
+            completion_details = failure.usage.get("completion_tokens_details")
+            completion_details = (
+                completion_details if isinstance(completion_details, dict) else {}
+            )
             counters = {
-                "prompt_tokens": usage.get("prompt_tokens"),
-                "completion_tokens": usage.get("completion_tokens"),
+                "prompt_tokens": failure.usage.get("prompt_tokens"),
+                "completion_tokens": failure.usage.get("completion_tokens"),
                 "reasoning_tokens": completion_details.get("reasoning_tokens"),
             }
             summary = ", ".join(
@@ -140,16 +157,9 @@ class OpenAIClient(GenerationStrategy):
                 for name, value in counters.items()
                 if type(value) is int
             )
-            suffix = f" {summary}." if summary else ""
-
-            raise GenerationError(
-                f"Răspuns OpenAI incomplet: finish_reason={finish_reason!r}."
-                + suffix,
-                usage=usage,
-                finish_reason=finish_reason,
-                message_id=body.get("id"),
-                model=body.get("model"),
-            )
+            if summary:
+                failure.args = (f"{failure} {summary}.",)
+            raise failure
 
         text = message.get("content")
         message_id = body.get("id")
@@ -161,8 +171,10 @@ class OpenAIClient(GenerationStrategy):
             or not isinstance(model, str) or not model
             or not isinstance(usage, dict)
         ):
-            raise GenerationError(
-                "Răspunsul OpenAI nu conține textul sau metadatele așteptate."
+            raise GenerationError.from_body(
+                "Răspunsul OpenAI nu conține textul sau metadatele așteptate.",
+                body,
+                finish_reason=finish_reason,
             )
 
         return GenerationResponse(

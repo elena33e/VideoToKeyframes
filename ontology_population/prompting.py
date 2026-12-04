@@ -5,7 +5,7 @@ import json
 from session_context.characteristics.selection import CharacteristicSelectionProposal
 from session_context.identity.analysis import IdentityAnalysisProposal
 
-PROMPT_VERSION = "populate-v11-domain-neutral-text-evidence"
+PROMPT_VERSION = "populate-v12-separate-population-from-identity"
 
 SYSTEM_PROMPT = """
 SARCINĂ
@@ -58,11 +58,22 @@ O restricție nu dovedește observarea unei relații sau a unei entități.
 Omite afirmațiile nesusținute; nu inventa vocabular pentru lipsurile modelului.
 
 INDIVIZI ȘI IDENTIFICATORI
-Reutilizează un individ declarat numai când observația susține identificarea
-lui, nu doar pentru că denumirea sau tipul seamănă.
+Descrie prin graf afirmațiile susținute pentru cadrul curent.
+Nu propune identitatea sau continuitatea entităților între cadre.
+Asemănarea și deciziile încă nevalidate nu justifică reutilizarea
+unui individ din alt cadru.
+
+Pentru fiecare entitate sursă reprezentată printr-un individ nou,
+folosește exact IRI-ul furnizat în entity_iris_by_source_id.
+Aceste IRI-uri sunt rezervate; nu este obligatoriu să le folosești pe toate.
+Nu introduce un individ doar pentru a utiliza un identificator rezervat.
 Nu crea un exemplar nou pentru simpla menționare a unui termen.
-Pentru entitățile sursă noi folosește entity_iris_by_source_id.
-Pentru alți indivizi noi folosește instance_iri_prefix și un sufix unic.
+
+Folosește indivizii predefiniți potrivit rolului lor în ontologie.
+Reutilizarea lor nu confirmă identitatea aparițiilor între cadre.
+Nu înlocui IRI-ul rezervat cu alt identificator pentru un individ sursă nou.
+
+Pentru ceilalți indivizi noi folosește instance_iri_prefix și un sufix unic.
 Dă fiecărui individ nou clasificat o etichetă rdfs:label nominală,
 scurtă, în limba observației, cu underscore și numerotare de la 01.
 Păstrează detaliile descriptive în observațiile sursă.
@@ -73,8 +84,11 @@ Copiază-le exact în câmpurile de referință; aplicația restaurează IRI-uri
 Nu deduce informații din numărul identificatorului.
 occurrence_iri identifică apariția observată.
 characteristic_iris are aceeași ordine ca characteristics.
-Referințele observațiilor și nodurile de urmărire a identității nu sunt
-identificatori ai indivizilor domeniului. Nu genera owl:sameAs.
+
+Referințele observațiilor și nodurile de urmărire a identității
+nu sunt identificatori ai indivizilor domeniului.
+Nu genera owl:sameAs.
+Nu formula presupuneri de identitate sau diferență între cadre.
 
 INTERPRETAREA CARACTERISTICILOR
 Acoperă exact aparițiile grupului curent și toate caracteristicile lor.

@@ -18,7 +18,12 @@ from ontology_population.service import (
 )
 from ontology_population.session import _population_observation
 from session_context.graph import build_session_context
+from rdflib import Graph, OWL, RDF, URIRef
 
+from ontology_population.bindings import (
+    source_bindings,
+    source_individual_iri,
+)
 
 ONTOLOGY = """
 @prefix ex: <https://example.test/population#> .
@@ -400,6 +405,105 @@ class PopulationSourcesTest(unittest.TestCase):
 
             self.assertNotEqual(original, revision.sha256)
             self.assertEqual(4, calculate.call_count)
+
+
+    def binding_fixture(self, graph_iri="urn:test:population:frame-1"):
+        saved = make_saved("frame-1")
+        observation = saved["observation"]
+        graph = Graph(identifier=URIRef(graph_iri))
+        individual = source_individual_iri(graph_iri, "e1")
+
+        return observation, graph, {"e1": individual}
+
+    def test_reserved_identifier_alone_does_not_create_binding(self):
+        observation, graph, reserved = self.binding_fixture()
+
+        self.assertEqual(
+            {},
+            source_bindings(graph, observation, reserved),
+        )
+
+    def test_used_reserved_identifier_preserves_source_occurrence(self):
+        observation, graph, reserved = self.binding_fixture()
+        individual = URIRef(reserved["e1"])
+        occurrence = URIRef(observation["entities"][0]["id"])
+
+        graph.add((
+            individual,
+            RDF.type,
+            URIRef("https://example.test/population#Item"),
+        ))
+        before = set(graph)
+
+        self.assertEqual(
+            {occurrence: individual},
+            source_bindings(graph, observation, reserved),
+        )
+        self.assertEqual(before, set(graph))
+
+    def test_binding_follows_current_graph_after_edit_and_undo(self):
+        from ontology_population.revision import GraphRevision
+
+        observation, graph, reserved = self.binding_fixture()
+        individual = URIRef(reserved["e1"])
+        relation = (
+            individual,
+            URIRef("urn:test:related"),
+            URIRef("urn:test:other"),
+        )
+        graph.add(relation)
+        revision = GraphRevision(graph)
+
+        self.assertTrue(source_bindings(
+            revision.graph, observation, reserved
+        ))
+
+        self.assertTrue(revision.remove_relation(relation))
+        self.assertEqual(
+            {},
+            source_bindings(revision.graph, observation, reserved),
+        )
+
+        self.assertTrue(revision.undo())
+        self.assertTrue(source_bindings(
+            revision.graph, observation, reserved
+        ))
+
+    def test_identifier_from_another_graph_is_rejected(self):
+        observation, graph, _ = self.binding_fixture()
+        wrong = {
+            "e1": source_individual_iri(
+                "urn:test:population:another-frame",
+                "e1",
+            )
+        }
+
+        with self.assertRaises(ValueError):
+            source_bindings(graph, observation, wrong)
+
+    def test_existing_individual_is_not_automatically_bound(self):
+        observation, graph, reserved = self.binding_fixture()
+        graph.add((
+            URIRef("https://example.test/population#Existing"),
+            RDF.type,
+            URIRef("https://example.test/population#Item"),
+        ))
+
+        self.assertEqual(
+            {},
+            source_bindings(graph, observation, reserved),
+        )
+
+    def test_population_cannot_assert_same_as(self):
+        observation, graph, reserved = self.binding_fixture()
+        graph.add((
+            URIRef(reserved["e1"]),
+            OWL.sameAs,
+            URIRef("urn:test:another-individual"),
+        ))
+
+        with self.assertRaises(ValueError):
+            source_bindings(graph, observation, reserved)
 
 
 if __name__ == "__main__":

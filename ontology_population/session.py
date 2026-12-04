@@ -3,9 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import asdict
 from typing import Any
-from urllib.parse import unquote
 
-from interpretation.observations import ImageObservation
 from ontology.reader import OntologySource
 
 from .config import MAX_BATCH_SIZE
@@ -21,13 +19,14 @@ from session_context.graph import (
 )
 from session_context.models import SessionContext
 from .context import record_population_report
+from .bindings import source_id_from_occurrence
 
 def _population_observation(saved: dict) -> PopulationObservation:
     source = saved["observation"]
     data = {field: source[field] for field in ImageObservation.model_fields}
 
     ids = {
-        entity["id"]: unquote(entity["id"].rsplit("/", 1)[-1])
+        entity["id"]: source_id_from_occurrence(entity["id"])
         for entity in data["entities"]
     }
     data["entities"] = [
