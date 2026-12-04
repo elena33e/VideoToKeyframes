@@ -56,15 +56,10 @@ class IdentityProposalResult:
     usage: dict[str, Any]
 
 
-def generate_identity_proposals(
+def validate_identity_proposal_snapshot(
     request: IdentityProposalContext,
-    *,
     snapshot: SessionContext,
-    client: GenerationStrategy,
-    provider: str,
-    requested_model: str,
-) -> IdentityProposalResult:
-    """Generează propuneri folosind un snapshot izolat al sesiunii."""
+) -> None:
     if (
         request.session_id != snapshot.session_id
         or request.observations_sha256 != snapshot.source_sha256
@@ -75,6 +70,18 @@ def generate_identity_proposals(
 
     if sha256(request.payload_json.encode("utf-8")).hexdigest() != request.payload_sha256:
         raise ValueError("Amprenta contextului JSON nu corespunde cererii.")
+
+
+def generate_identity_proposals(
+    request: IdentityProposalContext,
+    *,
+    snapshot: SessionContext,
+    client: GenerationStrategy,
+    provider: str,
+    requested_model: str,
+) -> IdentityProposalResult:
+    """Generează propuneri folosind un snapshot izolat al sesiunii."""
+    validate_identity_proposal_snapshot(request, snapshot)
 
     try:
         response = client.generate(

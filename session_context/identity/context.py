@@ -49,6 +49,7 @@ class IdentityProposalContext:
     target_occurrences: tuple[URIRef, ...]
     candidate_occurrences: tuple[URIRef, ...]
     available_evidence_iris: frozenset[URIRef]
+    frame_ids: tuple[str, ...]
     graph_fingerprints: Mapping[str, str]
 
     payload_json: str
@@ -383,6 +384,7 @@ def build_identity_proposal_context(
         target_occurrences=targets,
         candidate_occurrences=candidates,
         available_evidence_iris=available,
+        frame_ids=tuple(frame_ids),
         graph_fingerprints=MappingProxyType(
             fingerprints
         ),

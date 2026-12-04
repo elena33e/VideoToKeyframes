@@ -822,7 +822,10 @@ class IdentityReviewWindow(tk.Toplevel):
 
             if (
                 isinstance(details, dict)
-                and details.get("method") == "identity-review-v2"
+                and details.get("method") in (
+                    "identity-review-v2",
+                    "identity-proposal-review-v1",
+                )
                 and isinstance(details.get("text"), str)
             ):
                 justification = details["text"]
