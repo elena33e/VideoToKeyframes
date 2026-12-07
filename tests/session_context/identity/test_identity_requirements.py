@@ -5,11 +5,11 @@ import unittest
 from pydantic import ValidationError
 
 import tests.session_context.identity.test_frame_candidates as fixtures
-from session_context.identity.criteria import (
+from session_context.identity.frame_matching.criteria import (
     IdentityCriteria,
     IdentityRequirements,
 )
-from session_context.identity.assessment import assess_frame_identity
+from session_context.identity.frame_matching.assessment import assess_frame_identity
 from session_context.type_alignment import SessionTypeMapper
 from tests.ontology.test_ontology_alignment import (
     NS,

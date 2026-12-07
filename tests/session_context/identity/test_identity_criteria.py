@@ -10,7 +10,7 @@ from session_context.characteristics.comparison import (
     CharacteristicEvidence,
     OccurrenceComparison,
 )
-from session_context.identity.criteria import (
+from session_context.identity.frame_matching.criteria import (
     IdentityCriteria,
     assess_identity_characteristics,
 )

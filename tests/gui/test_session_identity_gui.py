@@ -13,8 +13,8 @@ from rdflib import Literal
 import tests.session_context.identity.test_session_identity as fixtures
 from gui.identity_review import IdentityReviewWindow
 from session_context.identity.graph import object_for_occurrence
-from session_context.identity.evaluation import read_identity_evaluation
-from session_context.identity.criteria import IdentityCriteria
+from session_context.identity.frame_matching.evaluation import read_identity_evaluation
+from session_context.identity.frame_matching.criteria import IdentityCriteria
 from session_context.type_alignment import SessionTypeMapper
 from tests.ontology.test_ontology_alignment import make_source
 

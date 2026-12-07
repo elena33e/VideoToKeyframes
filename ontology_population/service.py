@@ -19,7 +19,7 @@ from session_context.graph import entities_for_frame
 from session_context.models import SessionContext
 from interpretation.observations import ImageObservation
 from session_context.identity.models import AbsoluteIRI
-from session_context.identity.analysis import (
+from session_context.identity.llm.analysis import (
     IdentityAnalysisProposal,
     check_identity_analysis_proposal,
 )

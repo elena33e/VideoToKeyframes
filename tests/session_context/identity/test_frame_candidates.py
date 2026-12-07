@@ -10,8 +10,8 @@ from rdflib import (
 )
 
 import tests.session_context.identity.test_session_identity as fixtures
-from session_context.identity.criteria import IdentityCriteria
-from session_context.identity.candidates import (
+from session_context.identity.frame_matching.criteria import IdentityCriteria
+from session_context.identity.frame_matching.candidates import (
     assess_frame_candidates,
     assess_identity_candidate,
 )

@@ -15,9 +15,9 @@ from .analysis import (
     Text,
     check_identity_analysis_proposal,
 )
-from ..graph import entities_for_frame
-from ..models import SessionContext
-from ..population_provenance import PopulationProvenance
+from ...graph import entities_for_frame
+from ...models import SessionContext
+from ...population_provenance import PopulationProvenance
 
 
 CTX = Namespace(OBSERVATION_NAMESPACE)

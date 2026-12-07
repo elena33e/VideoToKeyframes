@@ -7,7 +7,7 @@ from session_context.identity.graph import (
     object_for_occurrence,
     record_identity_decision,
 )
-from session_context.identity.assessment import assess_frame_identity
+from session_context.identity.frame_matching.assessment import assess_frame_identity
 from session_context.type_alignment import SessionTypeMapper
 from tests.ontology.test_ontology_alignment import make_source
 

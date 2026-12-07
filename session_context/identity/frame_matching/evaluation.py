@@ -25,8 +25,8 @@ from .assessment import (
     IdentityAssessment,
     assess_frame_identity,
 )
-from ..models import SessionContext
-from ..type_alignment import SessionTypeMapper
+from ...models import SessionContext
+from ...type_alignment import SessionTypeMapper
 
 
 CTX = Namespace(OBSERVATION_NAMESPACE)

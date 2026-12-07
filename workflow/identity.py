@@ -3,12 +3,12 @@ from ontology_population.state import PopulationState
 from ontology_population.strategies.base import GenerationStrategy
 from reasoning.cache import ReasoningCache
 from session_context.graph import entities_for_frame, snapshot_session_context
-from session_context.identity.context import build_identity_proposal_context
-from session_context.identity.reasoning import (
+from session_context.identity.llm.context import build_identity_proposal_context
+from session_context.identity.resolution.reasoning import (
     IdentityReasoningResult,
     verify_identity_proposals,
 )
-from session_context.identity.service import generate_identity_proposals
+from session_context.identity.llm.service import generate_identity_proposals
 from session_context.models import SessionContext
 
 

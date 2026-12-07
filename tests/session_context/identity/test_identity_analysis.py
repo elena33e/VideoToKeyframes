@@ -10,7 +10,7 @@ import tests.session_context.identity.test_session_identity as fixtures
 from session_context.characteristics.comparison import (
     characteristics_for_occurrence,
 )
-from session_context.identity.analysis import (
+from session_context.identity.llm.analysis import (
     IdentityAnalysisProposal,
     check_identity_analysis_proposal,
 )

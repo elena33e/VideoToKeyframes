@@ -15,8 +15,8 @@ from session_context.characteristics.selection import (
 )
 from session_context.graph import snapshot_session_context
 from session_context.models import SessionContext
-from session_context.identity.analysis import IdentityAnalysisProposal
-from session_context.identity.analysis_graph import (
+from session_context.identity.llm.analysis import IdentityAnalysisProposal
+from session_context.identity.llm.analysis_graph import (
     record_identity_analysis,
 )
 from session_context.population_provenance import PopulationProvenance

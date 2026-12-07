@@ -11,8 +11,8 @@ from session_context.characteristics.comparison import OccurrenceComparison, com
 from session_context.graph import entities_for_frame
 from session_context.models import SessionContext
 from ._matching import AssociationAction, CTX, _key, _members
-from .graph import object_for_occurrence, record_identity_decision
-from .models import IdentityDecision, TrackedObject
+from ..graph import object_for_occurrence, record_identity_decision
+from ..models import IdentityDecision, TrackedObject
 
 
 @dataclass(frozen=True)

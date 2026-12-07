@@ -49,7 +49,7 @@ from session_context.graph import (
     build_session_context,
     context_source_sha256,
 )
-from session_context.identity.criteria import IdentityCriteria
+from session_context.identity.frame_matching.criteria import IdentityCriteria
 from session_context.models import SessionContext
 from session_context.persistence import save_session_context
 from session_context.type_alignment import SessionTypeMapper
@@ -65,7 +65,7 @@ from ontology_population.state import (
     PopulationState,
     prepare_population_state,
 )
-from session_context.identity.confirmation import (
+from session_context.identity.resolution.confirmation import (
     PreparedIdentityConfirmation,
     apply_identity_confirmation,
 )

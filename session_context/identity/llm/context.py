@@ -18,7 +18,7 @@ from session_context.graph import (
 )
 from session_context.models import SessionContext
 
-from .graph import object_for_occurrence
+from ..graph import object_for_occurrence
 from .proposals import checked_iri_set
 
 
