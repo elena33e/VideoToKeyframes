@@ -16,8 +16,8 @@ from pydantic import (
     model_validator,
 )
 
-from ..characteristics.comparison import OccurrenceComparison
-from .models import AbsoluteIRI
+from ...characteristics.comparison import OccurrenceComparison
+from ..models import AbsoluteIRI
 
 CRITERIA_EVALUATOR_VERSION = "characteristic-criteria-v1"
 

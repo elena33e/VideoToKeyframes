@@ -7,7 +7,7 @@ from pathlib import Path
 from rdflib import Literal
 
 import tests.session_context.identity.test_frame_candidates as fixtures
-from session_context.identity.evaluation import (
+from session_context.identity.frame_matching.evaluation import (
     CTX,
     identity_evaluation_is_current,
     read_identity_evaluation,

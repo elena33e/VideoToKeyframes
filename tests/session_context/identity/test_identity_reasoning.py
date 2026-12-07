@@ -14,16 +14,16 @@ from ontology_population.revision import GraphRevision
 from ontology_population.state import prepare_population_state
 from reasoning.cache import ReasoningCache
 from session_context.graph import build_session_context
-from session_context.identity.context import build_identity_proposal_context
+from session_context.identity.llm.context import build_identity_proposal_context
 from session_context.identity.graph import record_identity_decision
 from session_context.identity.models import IdentityDecision, TrackedObject
-from session_context.identity.prompting import PROMPT_VERSION
-from session_context.identity.proposals import IdentityProposals
-from session_context.identity.reasoning import (
+from session_context.identity.llm.prompting import PROMPT_VERSION
+from session_context.identity.llm.proposals import IdentityProposals
+from session_context.identity.resolution.reasoning import (
     verify_identity_proposals,
     verify_identity_selection,
 )
-from session_context.identity.service import IdentityProposalResult
+from session_context.identity.llm.service import IdentityProposalResult
 
 import tests.ontology_population.test_population_sources as fixtures
 

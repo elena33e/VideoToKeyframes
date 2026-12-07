@@ -12,7 +12,7 @@ from session_context.characteristics.comparison import (
     characteristics_for_occurrence,
 )
 from session_context.graph import OBS
-from session_context.identity.proposals import (
+from session_context.identity.llm.proposals import (
     IdentityProposals,
     check_identity_proposals,
 )

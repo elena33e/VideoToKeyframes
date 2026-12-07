@@ -3,10 +3,11 @@
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-
-from rdflib import Graph, Literal, OWL, URIRef
+from collections import defaultdict
 
 from ontology.loader import graph_sha256
+from rdflib import Graph, Literal, OWL, URIRef
+
 from ontology.reader import OntologySource
 from ontology_population.state import PopulationState
 from reasoning.cache import ReasoningCache
@@ -20,10 +21,12 @@ from reasoning.identity import (
 from session_context.graph import OBS
 from session_context.models import SessionContext
 
-from .context import IdentityProposalContext
-from .graph import object_for_occurrence
-from .service import IdentityProposalResult, validate_identity_proposal_snapshot
-
+from ..llm.context import IdentityProposalContext
+from ..graph import object_for_occurrence
+from ..llm.service import IdentityProposalResult, validate_identity_proposal_snapshot
+from ..abox import prepare_clip_abox
+from ..clip_matching.grouping import MatchGroup, build_match_groups
+from ..clip_matching.scoring import iter_clip_scores
 
 @dataclass(frozen=True)
 class IdentityCandidateCheck:
@@ -87,33 +90,22 @@ def _prepare_baseline(
         request.ontology_source_sha256 != ontology_source.source_sha256
         or request.ontology_closure_sha256 != ontology_source.closure_sha256
     ):
-        raise ValueError("Ontologia s-a schimbat după generarea propunerilor.")
+        raise ValueError("Ontologia s-a schimbat dupa generarea propunerilor.")
 
-    entries = population.frames_for(context, ontology_source)
-    snapshots = []
-    fingerprints = {}
-    for entry in entries:
-        current = entry.revision.graph
-        snapshot = Graph(identifier=current.identifier)
-        snapshot += current
-        snapshots.append((entry.source, snapshot))
-        fingerprints[entry.source.analysis_id] = graph_sha256(snapshot)
-
+    abox = prepare_clip_abox(
+        context, population, ontology_source, use_revisions=True,
+    )
     request_frames = set(request.frame_ids)
-    if {
-        frame.analysis_id: fingerprints[frame.analysis_id]
-        for frame, _ in snapshots
-        if frame.frame_id in request_frames
-    } != request.graph_fingerprints:
-        raise ValueError("Grafurile cererii s-au schimbat după generarea propunerilor.")
+    request_fingerprints = {
+        analysis_id: fingerprint
+        for analysis_id, fingerprint in abox.graph_fingerprints.items()
+        if abox.frame_ids_by_analysis[analysis_id] in request_frames
+    }
+    if request_fingerprints != request.graph_fingerprints:
+        raise ValueError("Grafurile cererii s-au schimbat dupa generarea propunerilor.")
 
-    bindings = {}
-    for frame, snapshot in snapshots:
-        bindings.update(frame.source_bindings(snapshot))
-
-    baseline = combine_identity_graphs(snapshot for _, snapshot in snapshots)
-    _include_existing_decisions(baseline, context, bindings)
-    return baseline, bindings, fingerprints
+    _include_existing_decisions(abox.graph, context, abox.bindings)
+    return abox.graph, abox.bindings, abox.graph_fingerprints
 
 
 def verify_identity_proposals(
@@ -208,4 +200,114 @@ def verify_identity_selection(
         (compatible[pair] for pair in pairs),
         cache=cache,
         engine=result.engine,
+    )
+
+@dataclass(frozen=True)
+class ClipMatchSnapshot:
+    session_id: str
+    ontology_version: tuple[str, str | None]
+    observations_sha256: str
+    decisions_sha256: str
+    graph_fingerprints: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class ClipMatchProposals:
+    groups: tuple[MatchGroup, ...]
+    snapshot: ClipMatchSnapshot
+
+
+def clip_match_snapshot(
+    context: SessionContext,
+    graph_fingerprints: Mapping[str, str],
+    ontology_source: OntologySource,
+) -> ClipMatchSnapshot:
+    return ClipMatchSnapshot(
+        session_id=context.session_id,
+        ontology_version=(
+            ontology_source.source_sha256,
+            ontology_source.closure_sha256,
+        ),
+        observations_sha256=graph_sha256(context.observations),
+        decisions_sha256=graph_sha256(context.identities),
+        graph_fingerprints=tuple(sorted(graph_fingerprints.items())),
+    )
+
+
+def propose_clip_match_groups(
+    *,
+    context: SessionContext,
+    population: PopulationState,
+    ontology_source: OntologySource,
+    minimum_score: float,
+    minimum_coverage: float,
+) -> ClipMatchProposals:
+    """Generează grupurile candidate pentru previzualizare."""
+    abox = prepare_clip_abox(
+        context, population, ontology_source, use_revisions=True,
+    )
+    snapshot = clip_match_snapshot(context, abox.graph_fingerprints, ontology_source)
+
+    decisions = Graph()
+    _include_existing_decisions(decisions, context, abox.bindings)
+
+    occurrences_by_individual: dict[URIRef, list[URIRef]] = defaultdict(list)
+    for occurrence, individual in abox.bindings.items():
+        occurrences_by_individual[individual].append(occurrence)
+
+    incompatible_pairs = (
+        (left_occurrence, right_occurrence)
+        for left, right in decisions.subject_objects(OWL.differentFrom)
+        for left_occurrence in occurrences_by_individual.get(left, ())
+        for right_occurrence in occurrences_by_individual.get(right, ())
+    )
+    groups = build_match_groups(
+        iter_clip_scores(context, abox, ontology_source),
+        ontology_source,
+        minimum_score=minimum_score,
+        minimum_coverage=minimum_coverage,
+        incompatible_pairs=incompatible_pairs,
+    )
+    return ClipMatchProposals(groups=groups, snapshot=snapshot)
+
+
+def verify_selected_match_groups(
+    proposals: ClipMatchProposals,
+    selected_groups: Collection[MatchGroup],
+    *,
+    context: SessionContext,
+    population: PopulationState,
+    ontology_source: OntologySource,
+    cache: ReasoningCache,
+    engine: str = "hermit",
+) -> IdentityGraphCheck:
+    """Verifică împreună legăturile tuturor grupurilor selectate."""
+    selected = tuple(selected_groups)
+    selected_set = set(selected)
+    if not selected or len(selected_set) != len(selected):
+        raise ValueError("Selectează cel puțin un grup, fără duplicate.")
+    if not selected_set.issubset(proposals.groups):
+        raise ValueError("Selecția conține grupuri din afara propunerii curente.")
+
+    abox = prepare_clip_abox(
+        context, population, ontology_source, use_revisions=True,
+    )
+    if clip_match_snapshot(context, abox.graph_fingerprints, ontology_source) != proposals.snapshot:
+        raise ValueError("Datele sesiunii s-au schimbat. Regenerează propunerile.")
+
+    baseline = combine_identity_graphs((abox.graph,))
+    _include_existing_decisions(baseline, context, abox.bindings)
+    baseline_check = verify_identity_baseline(
+        ontology_source, baseline, cache=cache, engine=engine,
+    )
+    if baseline_check.status != "consistent":
+        return baseline_check
+
+    pairs = (
+        (link.candidate.left.individual_iri, link.candidate.right.individual_iri)
+        for group in selected
+        for link in group.links
+    )
+    return verify_identity_pairs(
+        ontology_source, baseline, pairs, cache=cache, engine=engine,
     )

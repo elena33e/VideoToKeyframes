@@ -3,7 +3,7 @@
 import json
 
 from session_context.characteristics.selection import CharacteristicSelectionProposal
-from session_context.identity.analysis import IdentityAnalysisProposal
+from session_context.identity.llm.analysis import IdentityAnalysisProposal
 
 PROMPT_VERSION = "populate-v12-separate-population-from-identity"
 

@@ -18,7 +18,7 @@ from session_context.graph import (
 from session_context.models import SessionContext
 
 from .analysis import Text
-from .models import AbsoluteIRI
+from ..models import AbsoluteIRI
 
 
 _IRI = TypeAdapter(AbsoluteIRI)

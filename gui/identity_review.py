@@ -17,12 +17,12 @@ from unicodedata import normalize
 from pydantic import TypeAdapter
 
 from ontology.loader import load_ontology_source
-from session_context.identity.evaluation import (
+from session_context.identity.frame_matching.evaluation import (
     identity_evaluation_is_current,
     record_frame_identity_evaluation,
 )
 from session_context.identity.models import AbsoluteIRI
-from session_context.identity.criteria import IdentityCriteria
+from session_context.identity.frame_matching.criteria import IdentityCriteria
 from session_context.type_alignment import SessionTypeMapper
 
 from interpretation.config import OBSERVATION_NAMESPACE
@@ -36,11 +36,11 @@ from session_context.identity.graph import (
     object_for_occurrence,
     record_identity_decision,
 )
-from session_context.identity.associations import (
+from session_context.identity.frame_matching.associations import (
     AssociationAssessment,
     IdentityCandidate,
 )
-from session_context.identity.assessment import (
+from session_context.identity.frame_matching.assessment import (
     IdentityAssessment,
     assess_frame_identity,
 )

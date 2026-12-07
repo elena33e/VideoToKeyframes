@@ -18,7 +18,7 @@ from session_context.identity.graph import (
     object_for_occurrence,
     record_identity_decision,
 )
-from session_context.identity.associations import (
+from session_context.identity.frame_matching.associations import (
     apply_automatic_associations,
     assess_frame_associations,
 )
@@ -26,12 +26,12 @@ from session_context.persistence import (
     load_session_context,
     save_session_context,
 )
-from session_context.identity.associations import (
+from session_context.identity.frame_matching.associations import (
     apply_automatic_associations,
     assess_frame_associations,
 )
-from session_context.identity.candidates import assess_identity_candidate
-from session_context.identity.criteria import IdentityCriteria
+from session_context.identity.frame_matching.candidates import assess_identity_candidate
+from session_context.identity.frame_matching.criteria import IdentityCriteria
 from session_context.type_alignment import SessionTypeMapper
 from tests.ontology.test_ontology_alignment import (
     NS,
@@ -259,7 +259,7 @@ class SessionMatchingTest(unittest.TestCase):
             return record_identity_decision(*args, **kwargs)
 
         with patch(
-            "session_context.identity.associations.record_identity_decision",
+            "session_context.identity.frame_matching.associations.record_identity_decision",
             side_effect=fail_second,
         ):
             with self.assertRaises(ValueError):

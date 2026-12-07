@@ -22,9 +22,9 @@ from rdflib import (
 
 from interpretation.config import OBSERVATION_NAMESPACE
 
-from .models import AbsoluteIRI
-from ..graph import entities_for_frame
-from ..models import SessionContext
+from ..models import AbsoluteIRI
+from ...graph import entities_for_frame
+from ...models import SessionContext
 
 
 CTX = Namespace(OBSERVATION_NAMESPACE)

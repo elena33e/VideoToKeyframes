@@ -17,7 +17,7 @@ import tests.ontology_population.test_population_context as fixtures
 
 from ontology_population.strategies.base import GenerationError, GenerationResponse
 from session_context.graph import OBS, snapshot_session_context
-from session_context.identity.context import (
+from session_context.identity.llm.context import (
     IdentityContextTooLarge,
     build_identity_proposal_context,
 )
@@ -26,12 +26,12 @@ from session_context.identity.models import (
     IdentityDecision,
     TrackedObject,
 )
-from session_context.identity.prompting import PROMPT_VERSION, SYSTEM_PROMPT
-from session_context.identity.proposals import (
+from session_context.identity.llm.prompting import PROMPT_VERSION, SYSTEM_PROMPT
+from session_context.identity.llm.proposals import (
     IdentityProposals,
     check_identity_proposals,
 )
-from session_context.identity.service import (
+from session_context.identity.llm.service import (
     IdentityProposalError,
     generate_identity_proposals,
 )

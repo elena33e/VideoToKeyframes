@@ -11,7 +11,7 @@ from session_context.type_alignment import SessionTypeMapper
 from ._matching import CTX, _members
 from .candidates import IdentityCandidateAssessment, assess_frame_candidates
 from .criteria import IdentityCriteria
-from .graph import object_for_occurrence
+from ..graph import object_for_occurrence
 
 
 @dataclass(frozen=True)

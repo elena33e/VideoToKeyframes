@@ -18,7 +18,7 @@ import unicodedata
 from ontology.catalog import build_ontology_catalog
 from ontology.models import ConceptKind, OntologyConcept
 from session_context.characteristics.selection import CharacteristicSelectionProposal
-from session_context.identity.analysis import IdentityAnalysisProposal
+from session_context.identity.llm.analysis import IdentityAnalysisProposal
 from .bindings import source_bindings as bind_population_sources
 
 REVIEW_REPORT_VERSION = 2

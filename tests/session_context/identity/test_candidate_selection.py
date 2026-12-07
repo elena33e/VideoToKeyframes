@@ -7,7 +7,7 @@ from session_context.identity.graph import (
     object_for_occurrence,
     record_identity_decision,
 )
-from session_context.identity.selection import select_frame_candidates
+from session_context.identity.frame_matching.selection import select_frame_candidates
 
 
 class CandidateSelectionTest(unittest.TestCase):

@@ -21,8 +21,8 @@ from session_context.characteristics.graph import (
 from session_context.graph import build_session_context
 from rdflib import Graph, Literal, URIRef
 
-from session_context.identity.analysis import IdentityAnalysisProposal
-from session_context.identity.analysis_graph import (
+from session_context.identity.llm.analysis import IdentityAnalysisProposal
+from session_context.identity.llm.analysis_graph import (
     CTX,
     read_identity_analysis,
     read_identity_analyses,

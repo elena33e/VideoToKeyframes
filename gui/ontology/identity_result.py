@@ -3,7 +3,7 @@ import json
 from rdflib import DCTERMS, Graph, RDFS, URIRef
 
 from session_context.graph import OBS
-from session_context.identity.reasoning import IdentityReasoningResult
+from session_context.identity.resolution.reasoning import IdentityReasoningResult
 
 
 CHECK_LABELS = {

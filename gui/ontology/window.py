@@ -54,9 +54,9 @@ from gui.ontology.identity_result import (
     format_identity_result,
     identity_candidate_rows,
 )
-from session_context.identity.reasoning import verify_identity_selection
+from session_context.identity.resolution.reasoning import verify_identity_selection
 from rdflib import URIRef
-from session_context.identity.confirmation import (
+from session_context.identity.resolution.confirmation import (
     PreparedIdentityConfirmation,
     prepare_identity_confirmation,
 )

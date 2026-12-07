@@ -4,7 +4,7 @@ import unittest
 
 import tests.session_context.identity.test_frame_candidates as fixtures
 from session_context.identity.graph import object_for_occurrence
-from session_context.identity.assessment import assess_frame_identity
+from session_context.identity.frame_matching.assessment import assess_frame_identity
 
 
 class UnconfiguredIdentityTest(unittest.TestCase):
