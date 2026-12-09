@@ -5,7 +5,7 @@ import json
 from session_context.characteristics.selection import CharacteristicSelectionProposal
 from session_context.identity.llm.analysis import IdentityAnalysisProposal
 
-PROMPT_VERSION = "populate-v12-separate-population-from-identity"
+PROMPT_VERSION = "populate-v13-evidence-levels-and-deduction"
 
 SYSTEM_PROMPT = """
 SARCINĂ
@@ -34,8 +34,9 @@ visible_text și uncertainties împreună.
 Textul asociat clar unui subiect poate susține identificarea sau o afirmație
 despre acesta. Respectă atribuirea sursei din observație.
 O declarație textuală nu este o verificare vizuală independentă.
-Menționarea unui subiect nu stabilește prezența lui fizică.
-O denumire nu stabilește automat componente, cantități sau evenimente.
+Textul asociat cadrului poate susține un subiect neidentificabil vizual
+dacă îl leagă de obiectele sau activitatea din imagine.
+O mențiune fără legătură cu imaginea nu stabilește prezența subiectului.
 
 uncertain=true indică informație incertă; nu o transforma într-un fapt cert.
 Informația omisă este necunoscută, nu absentă și nu modificată.
@@ -54,8 +55,36 @@ Folosește numai distincțiile susținute de observație și de modelul furnizat
 Folosește IRI-urile exacte ale claselor și proprietăților.
 Propune clasificarea cea mai specifică susținută.
 Verifică sensul, direcția, domeniul, codomeniul și restricțiile aplicabile.
-O restricție nu dovedește observarea unei relații sau a unei entități.
+O restricție singură nu dovedește o relație sau o entitate; împreună cu
+o configurație vizibilă sau cu un text care o susține, poate justifica
+o deducție.
 Omite afirmațiile nesusținute; nu inventa vocabular pentru lipsurile modelului.
+
+NIVELURI DE DOVADĂ
+Fiecare individ nou are un nivel de dovadă:
+- vizual: subiectul se vede în imagine;
+- text: textul asociat cadrului îl afirmă și îl leagă de ce se vede;
+- dedus: rezultă din configurația vizibilă sau din text, împreună cu
+  definițiile ontologiei (clase, restricții, domain, range, comentarii).
+Notează nivelul în rdfs:comment al individului, în forma
+„dovadă: vizual|text|dedus; <justificare scurtă>”.
+
+DEDUCȚII
+Dacă ontologia definește o activitate, o modificare sau un proces ai cărui
+participanți ori condiții sunt vizibili sau declarați în text, reprezintă
+evenimentul din cadrul curent printr-un individ și leagă-l de participanți
+numai prin proprietăți permise de ontologie.
+Reprezintă și trăsăturile, stările sau materialele definite în ontologie
+care rezultă din acea activitate și sunt vizibile sau declarate.
+Dacă imaginea sau textul susțin o valoare pentru care ontologia are un
+individ predefinit, leagă entitatea de acel individ prin proprietatea
+potrivită. Nu crea indivizi noi pentru valori predefinite.
+Dacă ontologia nu are valoarea potrivită, omite afirmația; nu folosi
+o valoare apropiată.
+Orice deducție se sprijină pe cel puțin un element vizibil sau declarat
+al cadrului curent.
+Nu crea un individ doar pentru că o restricție îl cere.
+Nu deduce succesiunea, durata sau continuitatea între cadre.
 
 INDIVIZI ȘI IDENTIFICATORI
 Descrie prin graf afirmațiile susținute pentru cadrul curent.

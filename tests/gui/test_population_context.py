@@ -31,6 +31,7 @@ from session_context.identity.models import (
     IdentityDecision,
     TrackedObject,
 )
+from session_context.persistence import load_session_context
 from workflow.jsonld import session_to_jsonld
 from copy import deepcopy
 
@@ -95,6 +96,11 @@ class PopulationContextGUITest(unittest.TestCase):
         self.window.generating = False
         self.window.context_errors.clear()
         self.window.close()
+
+    def disable_autosave(self):
+        autosave = patch.object(self.app, "_autosave_identity_context")
+        autosave.start()
+        self.addCleanup(autosave.stop)
 
     def records(self, context):
         return {
@@ -229,6 +235,7 @@ class PopulationContextGUITest(unittest.TestCase):
         self.assertFalse(self.window.checking_ontology)
 
     def test_received_report_preserves_decisions_made_after_generation(self):
+        self.disable_autosave()
         observations = set(self.context.observations)
         self.generate()
 
@@ -248,6 +255,7 @@ class PopulationContextGUITest(unittest.TestCase):
         self.assertEqual(1, self.fake.client.generate.call_count)
 
     def test_active_identity_context_is_used_and_marked_dirty(self):
+        self.disable_autosave()
         replacement = snapshot_session_context(self.context)
         identity = SimpleNamespace(
             context=replacement,
@@ -285,6 +293,31 @@ class PopulationContextGUITest(unittest.TestCase):
         )
         self.assertFalse(identity.dirty)
         self.assertFalse(self.app.session_context_dirty)
+
+    def test_received_report_is_saved_and_restorable(self):
+        self.generate()
+        self.finish_generation()
+
+        store = self.app._session_store()
+
+        self.assertIsNotNone(store)
+
+        destination = store.path_for(
+            self.context.session_id,
+            self.context.source_sha256,
+        )
+
+        self.assertIsNotNone(destination)
+        self.assertTrue(destination.is_file())
+        self.assertFalse(self.app.session_context_dirty)
+
+        restored = load_session_context(
+            destination,
+            expected_session_id=self.context.session_id,
+            expected_source_sha256=self.context.source_sha256,
+        )
+
+        self.assertEqual(2, len(self.records(restored)))
 
     def test_changed_observations_keep_results_out_of_old_context(self):
         self.generate()
@@ -336,6 +369,7 @@ class PopulationContextGUITest(unittest.TestCase):
         info.assert_called_once()
 
     def test_popup_close_waits_for_received_reports(self):
+        self.disable_autosave()
         self.generate()
         self.window.close()
 

@@ -1,6 +1,7 @@
 """Regresii pentru importuri, cicluri și cache; fără Java sau API-uri."""
 
 import unittest
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -74,6 +75,60 @@ class OntologyLoaderTest(unittest.TestCase):
         self.assertIn((entity, RDF.type, OWL.Class), loaded.graph)
         self.assertEqual(3, len(loaded.documents))
         self.assertEqual(3, len({d.iri for d in loaded.documents}))
+
+    def test_catalog_resolves_nested_import_and_invalidates_cached_source(self):
+        imported_dir = self.folder / "imports"
+        imported_dir.mkdir()
+        parent_iri = "https://example.invalid/parent.owl"
+        child_iri = "https://example.invalid/child.owl"
+        child, entity = self.write_ontology("imports/child file.owl", iri=child_iri)
+        self.write_ontology("imports/parent.owl", iri=parent_iri, imports=(child_iri,))
+        root, _ = self.write_ontology("root.owl", imports=(parent_iri,))
+        (self.folder / "catalog-v001.xml").write_text(
+            f'<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">'
+            '<group xml:base="imports/">'
+            f'<uri name="{parent_iri}" uri="parent.owl"/>'
+            f'<uri name="{child_iri}" uri="child%20file.owl"/>'
+            '</group></catalog>',
+            encoding="utf-8",
+        )
+
+        with patch("urllib.request.urlopen", side_effect=AssertionError("apel de rețea")):
+            first = load_ontology_source(root, cache_dir=self.cache)
+            self.assertIn((entity, RDF.type, OWL.Class), first.effective_graph)
+            self.assertEqual(len(first.imports_manifest), 3)
+            self.assertIs(
+                first,
+                load_ontology_source(root, cache_dir=self.cache, cached_source=first),
+            )
+
+            new_class = (URIRef(f"{child_iri}#NewClass"), RDF.type, OWL.Class)
+            updated = Graph().parse(child, format="xml")
+            updated.add(new_class)
+            child.write_bytes(updated.serialize(format="xml", encoding="utf-8"))
+            second = load_ontology_source(root, cache_dir=self.cache, cached_source=first)
+
+        self.assertIn(new_class, second.effective_graph)
+        self.assertNotEqual(first.closure_sha256, second.closure_sha256)
+
+    def test_catalog_resolves_import_from_an_alternate_url(self):
+        original_iri = "http://example.invalid/dependency.owl"
+        alternate_url = "https://example.invalid/mirror/dependency.owl"
+        dependency, entity = self.write_ontology("dependency.owl", iri=original_iri)
+        root, _ = self.write_ontology("root.owl", imports=(original_iri,))
+        (self.folder / "catalog-v001.xml").write_text(
+            f'<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">'
+            f'<uri name="{original_iri}" uri="{alternate_url}"/>'
+            '</catalog>',
+            encoding="utf-8",
+        )
+
+        with patch("ontology.loader.urlopen", return_value=BytesIO(dependency.read_bytes())) as fetch:
+            loaded = load_ontology(root, cache_dir=self.cache)
+
+        fetch.assert_called_once_with(alternate_url, timeout=20)
+        self.assertIn((entity, RDF.type, OWL.Class), loaded.graph)
+        self.assertIn(original_iri, {item.iri.rstrip("#") for item in loaded.documents})
 
     def test_disk_cache_keeps_complete_import_closure(self):
         child, entity = self.write_ontology("child.owl")

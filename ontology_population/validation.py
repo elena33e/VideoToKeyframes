@@ -18,7 +18,8 @@ def validate_candidate(
         if isinstance(iri, URIRef) and str(iri).startswith(prefix)
     }
 
-    predicates = set(candidate.predicates()) - {RDF.type, RDFS.label}
+    # rdfs:comment poartă nivelul de dovadă cerut de prompt (v13).
+    predicates = set(candidate.predicates()) - {RDF.type, RDFS.label, RDFS.comment}
     for iri in sorted(predicates - ontology_iris):
         issues.append(f"Proprietate absentă din ontologie: {iri}")
 

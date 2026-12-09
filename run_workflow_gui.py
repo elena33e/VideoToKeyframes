@@ -7,12 +7,20 @@ from dotenv import load_dotenv
 
 from gui.workflow_app import launch_workflow_gui
 from interpretation.config import DEFAULT_MODELS
-
+import argparse
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--evaluare",
+        action="store_true",
+        help="Afișează exportul foii de adnotare pentru evaluare.",
+    )
+    arguments = parser.parse_args()
     project_root = Path(__file__).resolve().parent
 
     load_dotenv(
+
         project_root / ".env",
         override=False,
     )
@@ -47,6 +55,7 @@ def main():
         model_defaults=model_defaults,
         initial_provider=initial_provider,
         output_dir=project_root / "output",
+        evaluation_mode=arguments.evaluare,
     )
 
 

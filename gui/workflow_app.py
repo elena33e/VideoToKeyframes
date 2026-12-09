@@ -52,9 +52,20 @@ from session_context.graph import (
 from session_context.identity.frame_matching.criteria import IdentityCriteria
 from session_context.models import SessionContext
 from session_context.persistence import save_session_context
+from session_context.store import SessionStore
+from evaluation.frame_sheet import (
+    ANNOTATION_FOLDER,
+    frame_sheet_path,
+    selected_sheet_frames,
+    write_frame_sheet,
+)
 from session_context.type_alignment import SessionTypeMapper
 from ontology.reader import OntologySource
 from ontology_population.context import record_population_report
+from ontology_population.population_graphs import (
+    record_population_frames,
+    record_population_revision,
+)
 from ontology.context import build_context_from_source
 from gui.ontology.window import OntologyWindow, ontology_description
 from reasoning.cache import ReasoningCache
@@ -68,6 +79,9 @@ from ontology_population.state import (
 from session_context.identity.resolution.confirmation import (
     PreparedIdentityConfirmation,
     apply_identity_confirmation,
+    apply_clip_match_confirmation,
+    PreparedClipMatchConfirmation
+
 )
 
 STATUS_LABELS = {
@@ -87,8 +101,11 @@ class WorkflowGUI:
         model_defaults,
         initial_provider,
         output_dir,
+        evaluation_mode=False,
     ):
         self.root = root
+        self.evaluation_mode = evaluation_mode
+        self.annotation_dir = Path(output_dir) / ANNOTATION_FOLDER
 
         if initial_provider not in {"gemini", "openrouter", "openai"}:
             raise ValueError(
@@ -161,7 +178,10 @@ class WorkflowGUI:
         )
         self.selection_var = tk.StringVar(value="0 cadre selectate")
 
-        root.title("Video → keyframes → descrieri")
+        title = "Video → keyframes → descrieri"
+        if self.evaluation_mode:
+            title = title + " · mod evaluare"
+        root.title(title)
         root.geometry("1250x850")
         root.minsize(1050, 720)
 
@@ -591,6 +611,12 @@ class WorkflowGUI:
         self._button(
             actions, "Înapoi la selecție", lambda: self.tabs.select(self.frames_tab)
         ).pack(side="left")
+        if self.evaluation_mode:
+            self._button(
+                actions, "Exportă foaia de adnotare",
+                self._export_annotation_sheet,
+            ).pack(side="left", padx=(8, 0))
+
         self.describe_button = self._primary(actions, "Descrie imaginile", self._describe)
         self.describe_button.pack(side="right")
 
@@ -660,7 +686,6 @@ class WorkflowGUI:
             text="Identitatea obiectelor…",
             command=self._open_identity,
         )
-        self.identity_button.pack(side="right", padx=(0, 8))
         body.pack(fill="both", expand=True)
 
     def _show_source_mode(self):
@@ -1766,6 +1791,35 @@ class WorkflowGUI:
 
         self._launch("description", operation)
 
+    def _export_annotation_sheet(self):
+        if not self.evaluation_mode or self.busy or self.session is None:
+            return
+
+        path = frame_sheet_path(self.annotation_dir, self.session.session_id)
+
+        try:
+            frames = selected_sheet_frames(self.session)
+            write_frame_sheet(frames, path)
+        except FileExistsError:
+            messagebox.showinfo(
+                "Foaia de adnotare",
+                f"Foaia există deja și nu a fost suprascrisă:\n{path}",
+                parent=self.root,
+            )
+            return
+        except (ValueError, OSError) as exc:
+            messagebox.showerror(
+                "Foaia de adnotare", str(exc), parent=self.root,
+            )
+            return
+
+        messagebox.showinfo(
+            "Foaia de adnotare",
+            f"Foaia pentru {len(frames)} cadre:\n{path}\n\n"
+            "Adnotează înainte să deschizi rezultatele descrierii.",
+            parent=self.root,
+        )
+
     def _choose_ontology(self):
         if self.busy:
             return
@@ -2036,6 +2090,42 @@ class WorkflowGUI:
             ) >= 2
         )
 
+    def _session_store(self) -> SessionStore | None:
+        session = self.session
+
+        if session is None:
+            return None
+
+        if session.extraction is not None:
+            directory = Path(session.extraction.output_dir)
+        elif session.imported_frames:
+            directory = session.imported_frames[0].image_path.parent
+        else:
+            return None
+
+        return SessionStore(directory, self._identity_protected_paths)
+
+    def _autosave_identity_context(self) -> None:
+        context = self.session_context
+
+        if context is None or not self.session_context_dirty:
+            return
+
+        store = self._session_store()
+
+        if store is None:
+            return
+
+        try:
+            destination = store.autosave(context)
+        except Exception as exc:
+            # dirty rămâne True, deci prompt-ul de la închidere încă mai prinde cazul.
+            self.status_var.set(f"Salvarea automată a contextului a eșuat: {exc}")
+            return
+
+        self.session_context_dirty = False
+        self.status_var.set(f"Context salvat automat: {destination.name}")
+
     def _save_identity_context(self) -> bool:
         context = self.session_context
 
@@ -2109,17 +2199,28 @@ class WorkflowGUI:
         existing = self.session_context
 
         if (
-            existing is not None
-            and existing.session_id == self.session.session_id
-            and existing.source_sha256 == fingerprint
+                existing is not None
+                and existing.session_id == self.session.session_id
+                and existing.source_sha256 == fingerprint
         ):
             return existing
 
-        prepared = build_session_context(document)
+        prepared = None
+        store = self._session_store()
+
+        if store is not None:
+            try:
+                prepared = store.load(self.session.session_id, fingerprint)
+            except Exception as exc:
+                self.status_var.set(f"Contextul salvat nu a putut fi încărcat: {exc}")
+                prepared = None
+
+        if prepared is None:
+            prepared = build_session_context(document)
 
         if not self._confirm_identity_context(
-            "Sesiunea sau observațiile s-au schimbat. "
-            "Salvezi contextul anterior înainte de înlocuire?"
+                "Sesiunea sau observațiile s-au schimbat. "
+                "Salvezi contextul anterior înainte de înlocuire?"
         ):
             return None
 
@@ -2284,9 +2385,15 @@ class WorkflowGUI:
             report,
             ontology_source=ontology_source,
         )
+        if frames is not None:
+            record_population_frames(context, frames)
 
         self.session_context = context
         self.population_state = prepared_state
+
+        if frames is not None:
+            for revision in revisions.values():
+                revision.add_listener(self._revision_changed)
 
         if len(context.dataset) != previous_size:
             self.session_context_dirty = True
@@ -2299,11 +2406,44 @@ class WorkflowGUI:
             ):
                 identity.dirty = True
 
+            self._autosave_identity_context()
+
         return context
 
-    def _receive_identity_confirmation(
+    def _revision_changed(self, revision: GraphRevision) -> None:
+        """Păstrează în context starea netă a unei revizii după o editare."""
+        population = self.population_state
+        source = self.ontology_source
+
+        if population is None or source is None:
+            return
+
+        try:
+            context = self._current_population_context()
+            entries = population.frames_for(context, source)
+
+            for entry in entries:
+                if entry.revision is revision:
+                    record_population_revision(
+                        context,
+                        entry.source,
+                        revision,
+                    )
+                    break
+            else:
+                return
+        except Exception as exc:
+            self.status_var.set(f"Editarea nu a fost păstrată în context: {exc}")
+            return
+
+        self.session_context = context
+        self.session_context_dirty = True
+        self._autosave_identity_context()
+
+    def _record_identity_decisions(
             self,
-            prepared: PreparedIdentityConfirmation,
+            apply,
+            prepared,
     ) -> tuple[URIRef, ...]:
         blocker = self._ontology_blocker(required=True)
         if blocker:
@@ -2316,7 +2456,7 @@ class WorkflowGUI:
         if population is None or source is None:
             raise ValueError("Ontologia sau grafurile populate nu mai sunt disponibile.")
 
-        decisions = apply_identity_confirmation(
+        decisions = apply(
             prepared,
             context=context,
             population=population,
@@ -2334,7 +2474,25 @@ class WorkflowGUI:
             ):
                 identity.dirty = True
 
+            self._autosave_identity_context()
+
         return decisions
+
+    def _receive_identity_confirmation(
+            self,
+            prepared: PreparedIdentityConfirmation,
+    ) -> tuple[URIRef, ...]:
+        return self._record_identity_decisions(
+            apply_identity_confirmation, prepared,
+        )
+
+    def _receive_clip_match_confirmation(
+            self,
+            prepared: PreparedClipMatchConfirmation,
+    ) -> tuple[URIRef, ...]:
+        return self._record_identity_decisions(
+            apply_clip_match_confirmation, prepared,
+        )
 
     def _can_open_ontology(self) -> bool:
         return (
@@ -2418,6 +2576,7 @@ class WorkflowGUI:
             engine=self.ontology_engine_var.get(),
             get_population_state=lambda: self.population_state,
             on_identity_confirmation=self._receive_identity_confirmation,
+            on_clip_match_confirmation=self._receive_clip_match_confirmation,
         )
 
         if self.ontology_path is not None:
@@ -2524,6 +2683,7 @@ def launch_workflow_gui(
     model_defaults,
     initial_provider,
     output_dir,
+    evaluation_mode=False,
 ):
     root = tk.Tk()
 
@@ -2533,6 +2693,7 @@ def launch_workflow_gui(
         model_defaults=model_defaults,
         initial_provider=initial_provider,
         output_dir=output_dir,
+        evaluation_mode=evaluation_mode,
     )
 
     root.mainloop()

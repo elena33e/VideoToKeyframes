@@ -1,5 +1,6 @@
 """Încărcarea ontologiei și a importurilor prin Owlready2."""
 
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from importlib.metadata import version
@@ -7,6 +8,9 @@ from io import BytesIO
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from urllib.parse import urljoin, urlsplit
+from urllib.request import url2pathname, urlopen
+from xml.etree import ElementTree
 
 from owlready2 import Ontology, World
 from rdflib import Graph, OWL, RDF, URIRef
@@ -14,35 +18,98 @@ from rdflib.compare import to_canonical_graph
 from rdflib.util import guess_format
 
 from ontology.reader import OntologySource, read_ontology_source
-from contextlib import ExitStack
-from urllib.parse import urlsplit
-from urllib.request import url2pathname
 
-_LOADER_VERSION = "ontology-loader-v2"
+_LOADER_VERSION = "ontology-loader-v3"
+_CATALOG_NS = "{urn:oasis:names:tc:entity:xmlns:xml:catalog}"
+_XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 
 
 class OntologyLoadError(ValueError):
     """Ontologia sau unul dintre importuri nu poate fi încărcat."""
 
 
+@dataclass(frozen=True)
+class _ImportCatalog:
+    locations: dict[str, Path | str]
+    fingerprint: str
+
+
+def _path_from_file_uri(iri: str) -> Path:
+    parsed = urlsplit(iri)
+    location = parsed.path
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
+        location = f"//{parsed.netloc}{location}"
+    return Path(url2pathname(location))
+
+
+def _read_import_catalog(ontology_path: Path) -> _ImportCatalog:
+    """Citește mapările URI explicite din catalogul de lângă ontologie."""
+    catalog_path = ontology_path.with_name("catalog-v001.xml")
+    try:
+        root = ElementTree.parse(catalog_path).getroot()
+    except FileNotFoundError:
+        return _ImportCatalog({}, "")
+    except (OSError, ElementTree.ParseError) as exc:
+        raise OntologyLoadError(f"Nu pot citi {catalog_path}: {exc}") from exc
+
+    if root.tag != f"{_CATALOG_NS}catalog":
+        raise OntologyLoadError(f"Catalog XML nerecunoscut: {catalog_path}")
+
+    locations: dict[str, Path | str] = {}
+
+    def visit(element: ElementTree.Element, base: str) -> None:
+        base = urljoin(base, element.get(_XML_BASE, ""))
+
+        if element.tag == f"{_CATALOG_NS}uri":
+            iri = element.get("name")
+            target = element.get("uri")
+            if not iri or not target:
+                raise OntologyLoadError(f"Intrare uri incompletă în {catalog_path}")
+
+            resolved = urljoin(base, target)
+            scheme = urlsplit(resolved).scheme
+            if scheme == "file":
+                location = _path_from_file_uri(resolved)
+            elif scheme in {"http", "https"}:
+                location = resolved
+            else:
+                raise OntologyLoadError(f"Locație necunoscută pentru {iri}: {resolved}")
+
+            locations.setdefault(iri.removesuffix("#"), location)
+        elif element.tag in {f"{_CATALOG_NS}catalog", f"{_CATALOG_NS}group"}:
+            for child in element:
+                visit(child, base)
+
+    visit(root, catalog_path.as_uri())
+
+    signature = []
+    for iri, location in sorted(locations.items()):
+        file_version = None
+        if isinstance(location, Path):
+            try:
+                stat = location.stat()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise OntologyLoadError(f"Nu pot verifica {location}: {exc}") from exc
+            else:
+                file_version = (stat.st_size, stat.st_mtime_ns)
+
+        signature.append((iri, str(location), file_version))
+
+    fingerprint = sha256(repr(signature).encode("utf-8")).hexdigest()
+    return _ImportCatalog(locations, fingerprint)
+
+
 class _FileOntology(Ontology):
-    """Încarcă URI-uri file: prin conversia standard a platformei."""
+    """Încarcă documente locale sau mapate, folosind IRI-ul importului."""
 
     def __init__(self, world, base_iri, name=None):
-        parsed = urlsplit(base_iri)
-        self._local_path = None
+        location = world.import_locations.get(base_iri.removesuffix("#"))
+        if location is None and urlsplit(base_iri).scheme == "file":
+            location = _path_from_file_uri(base_iri)
 
-        if parsed.scheme == "file":
-            location = parsed.path
-
-            if (
-                parsed.netloc
-                and parsed.netloc.lower() != "localhost"
-            ):
-                location = f"//{parsed.netloc}{location}"
-
-            self._local_path = Path(url2pathname(location))
-
+        self._document_location = location
         super().__init__(world, base_iri, name)
 
     def load(
@@ -54,27 +121,35 @@ class _FileOntology(Ontology):
         url=None,
         **args,
     ):
+        location = self._document_location
         with ExitStack() as files:
             if (
-                self._local_path is not None
+                location is not None
                 and fileobj is None
                 and url is None
                 and (not self.loaded or reload)
             ):
                 last_update = self.graph.get_last_update_time()
 
-                if reload_if_newer:
-                    reload = (
-                        reload
-                        or self._local_path.stat().st_mtime
-                        > last_update
-                    )
-                    reload_if_newer = False
+                try:
+                    if isinstance(location, Path) and reload_if_newer:
+                        reload = reload or location.stat().st_mtime > last_update
+                        reload_if_newer = False
 
-                if reload or last_update == 0.0:
-                    fileobj = files.enter_context(
-                        self._local_path.open("rb")
-                    )
+                    if reload or last_update == 0.0:
+                        if isinstance(location, Path):
+                            fileobj = files.enter_context(location.open("rb"))
+                        elif only_local:
+                            raise OntologyLoadError(
+                                f"Importul {self.base_iri} necesită acces la {location}."
+                            )
+                        else:
+                            fileobj = files.enter_context(urlopen(location, timeout=20))
+                except OSError as exc:
+                    raise OntologyLoadError(
+                        f"Importul {self.base_iri} nu a putut fi citit "
+                        f"din {location}: {exc}"
+                    ) from exc
 
             return super().load(
                 only_local=only_local,
@@ -88,6 +163,10 @@ class _FileOntology(Ontology):
 
 class _OntologyWorld(World):
     """Aplică același încărcător tuturor importurilor acestui World."""
+
+    def __init__(self, *, filename: str, import_catalog: _ImportCatalog):
+        self.import_locations = import_catalog.locations
+        super().__init__(filename=filename)
 
     def get_ontology(self, base_iri, OntologyClass=None):
         return super().get_ontology(
@@ -212,6 +291,7 @@ def _load_source(
     *,
     cache_dir: str | Path,
     refresh_imports: bool,
+    import_catalog: _ImportCatalog,
 ) -> LoadedOntology:
     ontology_iris = sorted({
         str(iri)
@@ -238,7 +318,7 @@ def _load_source(
         (
             f"{_LOADER_VERSION}\n{version('owlready2')}\n"
             f"{source.path}\n{source.rdf_format}\n"
-            f"{source.source_sha256}"
+            f"{source.source_sha256}\n{import_catalog.fingerprint}"
         ).encode("utf-8")
     ).hexdigest()
 
@@ -256,7 +336,9 @@ def _load_source(
             if cache_used:
                 copyfile(cache_path, working_path)
 
-            world = _OntologyWorld(filename=str(working_path))
+            world = _OntologyWorld(
+                filename=str(working_path), import_catalog=import_catalog
+            )
 
             try:
                 root = world.get_ontology(root_iri).load(
@@ -300,10 +382,12 @@ def load_ontology(
     refresh_imports: bool = False,
 ) -> LoadedOntology:
     """Încarcă sursa și importurile fără executarea unui reasoner."""
+    source = _read_source(path, rdf_format)
     return _load_source(
-        _read_source(path, rdf_format),
+        source,
         cache_dir=cache_dir,
         refresh_imports=refresh_imports,
+        import_catalog=_read_import_catalog(source.path),
     )
 
 
@@ -317,10 +401,12 @@ def load_ontology_source(
 ) -> OntologySource:
     """Întoarce sursa originală împreună cu importurile rezolvate."""
     source = _read_source(path, rdf_format, cached_source)
+    import_catalog = _read_import_catalog(source.path)
 
     if (
         source is cached_source
         and source.resolved_graph is not None
+        and source.import_catalog_sha256 == import_catalog.fingerprint
         and not refresh_imports
     ):
         return source
@@ -329,6 +415,7 @@ def load_ontology_source(
         source,
         cache_dir=cache_dir,
         refresh_imports=refresh_imports,
+        import_catalog=import_catalog,
     )
 
     return replace(
@@ -339,4 +426,5 @@ def load_ontology_source(
             asdict(document)
             for document in loaded.documents
         ),
+        import_catalog_sha256=import_catalog.fingerprint,
     )

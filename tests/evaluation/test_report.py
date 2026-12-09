@@ -1,0 +1,95 @@
+"""Raportul: secțiunile JSON și pagina HTML."""
+
+import unittest
+
+from evaluation.frame_gold import FrameGold
+from evaluation.identity_metrics import pair_scores, shares_class
+from evaluation.population_metrics import evaluate_population, same_class
+from evaluation.report import (
+    build_report,
+    identity_section,
+    population_section,
+    render_report_html,
+)
+import tests.evaluation.test_identity_metrics as identity_fixtures
+import tests.evaluation.test_population_metrics as metric_fixtures
+
+
+def sample_gold():
+    gold = metric_fixtures.gold
+    return FrameGold(
+        annotated_frame_ids=("f1", "f2"),
+        objects=(
+            gold("ou", "Ou", "f1"),
+            gold("vas", "Vas", "f1"),
+            gold("ou", "Ou", "f2"),
+        ),
+        frame_names={"f1": "perfect.jpeg", "f2": "cu_erori.jpeg"},
+        image_paths={"f1": "C:\\cadre\\perfect.jpeg"},
+    )
+
+
+def sample_predictions():
+    entity = metric_fixtures.entity
+    return {
+        "f1": (entity("ou", ["Ou"], "f1"), entity("vas", ["Vas"], "f1")),
+        "f2": (entity("<b>x</b>", ["Ac"], "f2"),),
+    }
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        self.gold = sample_gold()
+        self.evaluation = evaluate_population(
+            self.gold, sample_predictions(), same_class,
+        )
+
+    def report(self):
+        a = identity_fixtures.appearance("a", "f1", "ou1")
+        b = identity_fixtures.appearance("b", "f2", "ou1")
+        identity = identity_section(
+            {"matcher_all": pair_scores((a, b), shares_class)},
+            (a, b),
+            1,
+            {"minimum_score": 0.7},
+        )
+        return build_report(
+            session_id="s1",
+            created_at="2026-12-09T12:00:00+00:00",
+            git_commit=None,
+            inputs={"sheet": {"path": "adnotare.csv", "sha256": "abc"}},
+            gold=self.gold,
+            population={"original_strict": self.evaluation},
+            identity=identity,
+        )
+
+    def test_population_section_counts_by_class(self):
+        section = population_section(self.evaluation, self.gold)
+
+        self.assertEqual(section["scores"]["tp"], 2)
+        self.assertEqual(section["scores"]["fp"], 1)
+        self.assertEqual(section["scores"]["fn"], 1)
+        self.assertEqual(section["by_gold_class"]["Ou"], {"found": 1, "missed": 1})
+        self.assertEqual(section["spurious_by_predicted_class"], {"Ac": 1})
+        self.assertEqual(section["frames"][0]["frame"], "perfect.jpeg")
+
+    def test_html_escapes_text_and_puts_frames_with_errors_first(self):
+        page = render_report_html(self.report())
+
+        self.assertTrue(page.startswith("<!DOCTYPE html>"))
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", page)
+        self.assertNotIn("<b>x</b>", page)
+        self.assertIn("0.667", page)
+        self.assertLess(page.index("cu_erori.jpeg"), page.index("perfect.jpeg"))
+        self.assertIn("file:///C:/cadre/perfect.jpeg", page)
+
+    def test_report_is_json_serializable(self):
+        import json
+
+        text = json.dumps(self.report(), ensure_ascii=False)
+
+        self.assertIn("\"session_id\": \"s1\"", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

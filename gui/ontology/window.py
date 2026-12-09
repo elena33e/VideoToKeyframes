@@ -41,6 +41,12 @@ from ontology_population.revision import GraphRevision
 from ontology.reader import OntologySource
 from ontology.loader import load_ontology_source
 from reasoning.cache import ReasoningCache
+from session_context.identity.resolution.reasoning import (
+    ClipMatchProposals,
+    propose_clip_match_groups,
+    verify_identity_selection,
+    verify_selected_match_groups,
+)
 from session_context.graph import snapshot_session_context
 from session_context.models import SessionContext
 from collections.abc import Callable
@@ -54,14 +60,26 @@ from gui.ontology.identity_result import (
     format_identity_result,
     identity_candidate_rows,
 )
-from session_context.identity.resolution.reasoning import verify_identity_selection
+from session_context.identity.resolution.reasoning import (
+    ClipMatchProposals,
+    propose_clip_match_groups,
+    verify_identity_selection,
+)
+from gui.ontology.clip_match_result import (
+    clip_group_rows,
+    format_clip_check,
+    format_clip_group,
+)
 from rdflib import URIRef
 from session_context.identity.resolution.confirmation import (
+    PreparedClipMatchConfirmation,
     PreparedIdentityConfirmation,
+    prepare_clip_match_confirmation,
     prepare_identity_confirmation,
 )
 
-
+CLIP_MINIMUM_SCORE = 0.70
+CLIP_MINIMUM_COVERAGE = 0.50
 PROVIDERS = {
     "openai": ("OPENAI", DEFAULT_OPENAI_MODEL, OpenAIClient),
     "claude": ("ANTHROPIC", DEFAULT_CLAUDE_MODEL, ClaudeClient),
@@ -204,6 +222,9 @@ class OntologyWindow(ttk.Frame):
             on_identity_confirmation: Callable[
                                           [PreparedIdentityConfirmation], tuple[URIRef, ...]
                                       ] | None = None,
+            on_clip_match_confirmation: Callable[
+                                            [PreparedClipMatchConfirmation], tuple[URIRef, ...]
+                                        ] | None = None,
 
 
     ) -> None:
@@ -228,6 +249,7 @@ class OntologyWindow(ttk.Frame):
         self.on_population_report = on_population_report
         self.get_population_state = get_population_state
         self.on_identity_confirmation = on_identity_confirmation
+        self.on_clip_match_confirmation = on_clip_match_confirmation
         self.identity_result = None
         self.generating = False
         self.checking_ontology = False
@@ -298,6 +320,60 @@ class OntologyWindow(ttk.Frame):
             state="disabled",
         )
         self.identity_text.pack(fill="both", expand=True)
+
+        self.clip_tab = ttk.Frame(self.tabs, padding=8)
+        self.tabs.add(
+            self.clip_tab,
+            text="Grupuri pe clip",
+            state="disabled",
+        )
+        clip_actions = ttk.Frame(self.clip_tab)
+        clip_actions.pack(fill="x", pady=(0, 8))
+        self.propose_clip_button = ttk.Button(
+            clip_actions,
+            text="Propune grupuri",
+            command=self._propose_clip_groups,
+            state="disabled",
+        )
+        self.propose_clip_button.pack(side="left")
+        self.check_clip_selection_button = ttk.Button(
+            clip_actions,
+            text="Verifică selecția",
+            command=self._verify_selected_clip_groups,
+            state="disabled",
+        )
+        self.check_clip_selection_button.pack(side="left", padx=(8, 0))
+        self.confirm_clip_selection_button = ttk.Button(
+            clip_actions,
+            text="Confirmă selecția",
+            command=lambda: self._verify_selected_clip_groups(confirm=True),
+            state="disabled",
+        )
+        self.confirm_clip_selection_button.pack(side="right")
+        self.clip_groups = ttk.Treeview(
+            self.clip_tab,
+            columns=("members", "score", "coverage"),
+            show="headings",
+            selectmode="extended",
+            height=6,
+        )
+        self.clip_groups.heading("members", text="Apariții")
+        self.clip_groups.heading("score", text="Scor minim")
+        self.clip_groups.heading("coverage", text="Acoperire minimă")
+        self.clip_groups.column("members", width=620)
+        self.clip_groups.column("score", width=90, anchor="center")
+        self.clip_groups.column("coverage", width=120, anchor="center")
+        self.clip_groups.pack(fill="x", pady=(0, 6))
+        self.clip_groups.bind(
+            "<<TreeviewSelect>>", self._clip_selection_changed,
+        )
+        self.clip_text = ScrolledText(
+            self.clip_tab,
+            wrap="word",
+            state="disabled",
+        )
+        self.clip_text.pack(fill="both", expand=True)
+
         self._build_ontology_tab()
 
         self.tabs.add(form, text="Populare")
@@ -306,6 +382,8 @@ class OntologyWindow(ttk.Frame):
             text="Revizie",
             state="disabled",
         )
+        self.tabs.insert("end", self.clip_tab)
+        self.tabs.hide(self.identity_tab)
 
         if session_data is None:
             self._file_field(
@@ -534,6 +612,13 @@ class OntologyWindow(ttk.Frame):
                 else "disabled"
             )
         )
+        self.propose_clip_button.configure(
+            state=(
+                "normal"
+                if idle and self.review is not None
+                else "disabled"
+            )
+        )
 
     def _refresh_ontology_summary(self, *_args) -> None:
         text = self._ontology_summary_text
@@ -750,7 +835,7 @@ class OntologyWindow(ttk.Frame):
             context_snapshot,
         )
         self.identity_result = None
-        self.tabs.tab(self.identity_tab, state="disabled")
+        self._clear_clip_groups()
         self.received = 0
         self.received_groups = 0
         self.generating = True
@@ -761,7 +846,7 @@ class OntologyWindow(ttk.Frame):
             target=self._generate, args=args,
             kwargs={
                 "engine": engine,
-                "analyze_identity": self.get_population_state is not None,
+                "analyze_identity": False,
             },
         ).start()
         self.poll_id = self.after(80, self._poll)
@@ -1051,6 +1136,262 @@ class OntologyWindow(ttk.Frame):
         Thread(target=run, daemon=True).start()
         self.poll_id = self.after(80, self._poll)
 
+    def _clear_clip_groups(self) -> None:
+        self.clip_proposals = None
+        self.clip_context = None
+        for row in self.clip_groups.get_children():
+            self.clip_groups.delete(row)
+        self.clip_text.configure(state="normal")
+        self.clip_text.delete("1.0", "end")
+        self.clip_text.configure(state="disabled")
+        self.check_clip_selection_button.configure(state="disabled")
+        self.confirm_clip_selection_button.configure(state="disabled")
+        self.clip_groups.configure(selectmode="extended")
+        self.tabs.tab(self.clip_tab, state="disabled")
+
+    def _propose_clip_groups(self) -> None:
+        if (
+                self.busy
+                or self.review is None
+                or self.get_population_state is None
+        ):
+            return
+
+        try:
+            context = (
+                self.get_session_context()
+                if self.get_session_context is not None
+                else self.session_context
+            )
+            population = self.get_population_state()
+            if context is None or population is None:
+                raise ValueError(
+                    "Contextul sau grafurile populate nu mai sunt disponibile."
+                )
+            snapshot = snapshot_session_context(context)
+        except Exception as exc:
+            self.status.set(str(exc))
+            return
+
+        ontology_source = self.review.ontology_source
+        self.stop.clear()
+        self.generating = True
+        self._refresh_action_buttons()
+        self.tabs.tab(self.review_tab, state="disabled")
+        self.status.set("Se calculează grupurile propuse pentru clip.")
+
+        def run():
+            try:
+                proposals = propose_clip_match_groups(
+                    context=snapshot,
+                    population=population,
+                    ontology_source=ontology_source,
+                    minimum_score=CLIP_MINIMUM_SCORE,
+                    minimum_coverage=CLIP_MINIMUM_COVERAGE,
+                )
+            except Exception as exc:
+                self.events.put(("clip_groups_error", str(exc)))
+            else:
+                self.events.put(("clip_groups_done", (proposals, snapshot)))
+
+        Thread(target=run, daemon=True).start()
+        self.poll_id = self.after(80, self._poll)
+
+    def _clip_selection_changed(self, _event=None) -> None:
+        selection = self.clip_groups.selection()
+        if not selection or self.clip_proposals is None:
+            return
+
+        group = self.clip_proposals.groups[int(selection[0])]
+        self.clip_text.configure(state="normal")
+        self.clip_text.delete("1.0", "end")
+        self.clip_text.insert("1.0", format_clip_group(group, self.clip_context))
+        self.clip_text.configure(state="disabled")
+        self.clip_text.yview_moveto(0.0)
+
+    def _show_clip_check(self, check) -> None:
+        """Afișează rezultatul verificării în locul textului grupului."""
+        proposals = self.clip_proposals
+        context = self.clip_context
+
+        if proposals is None or context is None:
+            return
+
+        try:
+            text = format_clip_check(
+                check,
+                proposals,
+                context,
+                tuple(self.clip_groups.selection()),
+                CHECK_LABELS[check.status],
+            )
+        except Exception as exc:
+            # Afișarea detaliilor nu trebuie să blocheze restul fluxului.
+            text = f"Detaliile verificării nu au putut fi afișate: {exc}"
+
+        self.clip_text.configure(state="normal")
+        self.clip_text.delete("1.0", "end")
+        self.clip_text.insert("1.0", text)
+        self.clip_text.configure(state="disabled")
+        self.clip_text.yview_moveto(0.0)
+
+
+    def _show_clip_groups(
+            self,
+            proposals: ClipMatchProposals,
+            context: SessionContext,
+    ) -> str:
+        self._clear_clip_groups()
+        self.clip_proposals = proposals
+        self.clip_context = context
+
+        for row, values in clip_group_rows(proposals, context):
+            self.clip_groups.insert("", "end", iid=row, values=values)
+
+        self.tabs.tab(self.clip_tab, state="normal")
+        self.tabs.select(self.clip_tab)
+
+        if proposals.groups:
+            self.check_clip_selection_button.configure(state="normal")
+            self.confirm_clip_selection_button.configure(
+                state=(
+                    "normal"
+                    if self.on_clip_match_confirmation is not None
+                    else "disabled"
+                ),
+            )
+
+        if not proposals.groups:
+            return (
+                "Niciun grup nu trece pragurile "
+                f"(scor ≥ {CLIP_MINIMUM_SCORE}, acoperire ≥ {CLIP_MINIMUM_COVERAGE})."
+            )
+        return f"Grupuri propuse pentru clip · {len(proposals.groups)}."
+
+
+    def _verify_selected_clip_groups(self, *, confirm: bool = False) -> None:
+        if (
+                self.busy
+                or self.clip_proposals is None
+                or self.review is None
+                or self.get_population_state is None
+        ) or (confirm and self.on_clip_match_confirmation is None):
+            return
+
+        proposals = self.clip_proposals
+        selection = self.clip_groups.selection()
+        if not selection:
+            self.status.set("Alege cel puțin un grup din listă.")
+            return
+
+        selected = []
+        for row in selection:
+            selected.append(proposals.groups[int(row)])
+        groups = tuple(selected)
+
+        actor = justification = ""
+        if confirm:
+            actor = simpledialog.askstring(
+                "Confirmă grupurile", "Autorul deciziilor", parent=self,
+            )
+            if actor is None:
+                return
+
+            justification = simpledialog.askstring(
+                "Confirmă grupurile",
+                f"Justificarea pentru cele {len(groups)} grupuri selectate",
+                parent=self,
+            )
+            if justification is None:
+                return
+
+            if not actor.strip() or not justification.strip():
+                self.status.set("Completează autorul și justificarea deciziei.")
+                return
+
+        try:
+            context = (
+                self.get_session_context()
+                if self.get_session_context is not None
+                else self.session_context
+            )
+            population = self.get_population_state()
+            if context is None or population is None:
+                raise ValueError(
+                    "Contextul sau grafurile populate nu mai sunt disponibile."
+                )
+            snapshot = snapshot_session_context(context)
+        except Exception as exc:
+            self.status.set(str(exc))
+            return
+
+        ontology_source = self.review.ontology_source
+        self.stop.clear()
+        self.generating = True
+        self._refresh_action_buttons()
+        self.tabs.tab(self.review_tab, state="disabled")
+        self.check_clip_selection_button.configure(state="disabled")
+        self.confirm_clip_selection_button.configure(state="disabled")
+        self.clip_groups.configure(selectmode="none")
+        self.status.set("Se verifică împreună grupurile selectate.")
+
+        def run():
+            inputs = {
+                "context": snapshot,
+                "population": population,
+                "ontology_source": ontology_source,
+                "cache": self.reasoning_cache,
+            }
+            try:
+                if confirm:
+                    prepared = prepare_clip_match_confirmation(
+                        proposals,
+                        groups,
+                        decided_by=actor,
+                        justification=justification,
+                        **inputs,
+                    )
+                    event = ("clip_confirmation_ready", prepared)
+                else:
+                    check = verify_selected_match_groups(
+                        proposals, groups, **inputs,
+                    )
+                    event = ("clip_selection_done", check)
+            except Exception as exc:
+                event = ("clip_selection_error", str(exc))
+
+            self.events.put(event)
+
+        Thread(target=run, daemon=True).start()
+        self.poll_id = self.after(80, self._poll)
+
+    def _finish_clip_confirmation(
+            self,
+            prepared: PreparedClipMatchConfirmation,
+    ) -> str:
+        if prepared.check.status != "compatible":
+            self._show_clip_check(prepared.check)
+            return f"Confirmare blocată · {CHECK_LABELS[prepared.check.status]}."
+        
+        try:
+            if self.on_clip_match_confirmation is None:
+                raise ValueError("Contextul activ nu este disponibil.")
+            decisions = self.on_clip_match_confirmation(prepared)
+        except Exception as exc:
+            return f"Deciziile nu au fost înregistrate. {exc}"
+
+        if not decisions:
+            return "Asocierile selectate erau deja înregistrate."
+
+        # Deciziile schimbă sesiunea, deci propunerile curente nu mai sunt valabile.
+        self._clear_clip_groups()
+        self.tabs.tab(self.clip_tab, state="normal")
+        return (
+            f"Decizii înregistrate în contextul sesiunii · {len(decisions)}. "
+            "Regenerează propunerile."
+        )
+
+
     def _finish_identity_confirmation(self, prepared: PreparedIdentityConfirmation) -> str:
         if prepared.check.status != "compatible":
             return f"Confirmare blocată · {CHECK_LABELS[prepared.check.status]}."
@@ -1082,6 +1423,48 @@ class OntologyWindow(ttk.Frame):
 
         if kind == "ontology_result":
             self._finish_ontology_check(*payload)
+            return
+
+        if kind in {"clip_groups_done", "clip_groups_error"}:
+            self.generating = False
+            self.tabs.tab(self.review_tab, state="normal")
+            self._refresh_action_buttons()
+
+            if kind == "clip_groups_error":
+                message = f"Grupurile nu au putut fi calculate. {payload}"
+            else:
+                message = self._show_clip_groups(*payload)
+
+            self.status.set(message)
+            return
+
+        if kind in {
+            "clip_selection_done",
+            "clip_selection_error",
+            "clip_confirmation_ready",
+        }:
+            self.generating = False
+            self.tabs.tab(self.review_tab, state="normal")
+            self.clip_groups.configure(selectmode="extended")
+            self.check_clip_selection_button.configure(state="normal")
+            self.confirm_clip_selection_button.configure(
+                state=(
+                    "normal"
+                    if self.on_clip_match_confirmation is not None
+                    else "disabled"
+                ),
+            )
+            self._refresh_action_buttons()
+
+            if kind == "clip_selection_error":
+                message = f"Selecția nu a putut fi verificată. {payload}"
+            elif kind == "clip_selection_done":
+                message = f"Selecție verificată · {CHECK_LABELS[payload.status]}."
+                self._show_clip_check(payload)
+            else:
+                message = self._finish_clip_confirmation(payload)
+
+            self.status.set(message)
             return
 
         if kind in {
@@ -1133,6 +1516,8 @@ class OntologyWindow(ttk.Frame):
                 self.review.pack(fill="both", expand=True)
                 self.tabs.tab(self.review_tab, state="normal")
                 self.tabs.select(self.review_tab)
+                self.tabs.tab(self.clip_tab, state="normal")
+                self._refresh_action_buttons()
             else:
                 self.review.add_frames(frames)
 

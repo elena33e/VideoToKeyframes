@@ -83,11 +83,13 @@ def occurrence_type_status(
 def iter_clip_candidates(
     appearances: tuple[MatchOccurrence, ...],
     ontology_source: OntologySource,
+    inspect_classes: Callable[[str, str], TypeRelationReport] | None = None,
 ) -> Iterator[MatchCandidate]:
-    """Produce o singură dată fiecare pereche eligibilă pentru comparație."""  """Produce o singură dată fiecare pereche eligibilă pentru comparație."""
+    """Produce o singură dată fiecare pereche eligibilă pentru comparație."""
 
-    class_relations = ClassRelationIndex(ontology_source)
-    inspect_classes = cache(class_relations.inspect)
+    if inspect_classes is None:
+        class_relations = ClassRelationIndex(ontology_source)
+        inspect_classes = cache(class_relations.inspect)
 
     for left, right in combinations(appearances, 2):
         if left.frame_id == right.frame_id or left.individual_iri == right.individual_iri:
