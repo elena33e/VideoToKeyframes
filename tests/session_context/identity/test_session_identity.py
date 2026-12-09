@@ -38,6 +38,7 @@ from session_context.persistence import (
     save_session_context,
 )
 from session_context.characteristics.comparison import compare_occurrences
+from session_context.store import SessionStore
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
 
@@ -464,6 +465,38 @@ class SessionIdentityTest(unittest.TestCase):
             self.assertEqual(
                 [], list(Path(directory).glob(".session_context_*.tmp"))
             )
+
+    def test_store_autosave_keeps_previous_state_and_restores(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SessionStore(directory)
+            session_id = self.context.session_id
+            fingerprint = self.context.source_sha256
+
+            self.assertIsNone(store.load(session_id, fingerprint))
+
+            path = store.autosave(self.context)
+            backup = path.with_name(path.name + ".bak")
+            first_text = path.read_text(encoding="utf-8")
+
+            self.assertFalse(backup.exists())
+
+            self.confirm(self.a, self.b)
+            store.autosave(self.context)
+
+            self.assertEqual(
+                first_text, backup.read_text(encoding="utf-8")
+            )
+
+            restored = store.load(session_id, fingerprint)
+
+            self.assertEqual(
+                set(self.context.identities), set(restored.identities)
+            )
+
+            protected = SessionStore(directory, [path])
+
+            with self.assertRaises(ValueError):
+                protected.autosave(self.context)
 
 
     def _set_characteristics(self, occurrence, *items):

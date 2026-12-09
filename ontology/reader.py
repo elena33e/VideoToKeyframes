@@ -16,6 +16,7 @@ class OntologySource:
     resolved_graph: Graph | None = None
     closure_sha256: str | None = None
     imports_manifest: tuple[dict, ...] = ()
+    import_catalog_sha256: str | None = None
 
     @property
     def effective_graph(self) -> Graph:

@@ -41,13 +41,41 @@ def build_match_groups(
             or occurrence_type_status(left, right, inspect_classes) == "disjoint"
         )
 
+
+    qualified: list[CandidateScore] = []
+    link_by_pair: dict[frozenset[URIRef], CandidateScore] = {}
+
+    for item in scores:
+        if item.score is None:
+            continue
+        if item.score < minimum_score:
+            continue
+        if item.coverage < minimum_coverage:
+            continue
+
+        qualified.append(item)
+        pair = frozenset((
+            item.candidate.left.occurrence_iri,
+            item.candidate.right.occurrence_iri,
+        ))
+        link_by_pair[pair] = item
+
+    def all_pairs_qualify(
+            left_members: tuple[MatchOccurrence, ...],
+            right_members: tuple[MatchOccurrence, ...],
+    ) -> bool:
+        for left_member in left_members:
+            for right_member in right_members:
+                pair = frozenset((
+                    left_member.occurrence_iri,
+                    right_member.occurrence_iri,
+                ))
+                if pair not in link_by_pair:
+                    return False
+        return True
+
     ranked = sorted(
-        (
-            item for item in scores
-            if item.score is not None
-            and item.score >= minimum_score
-            and item.coverage >= minimum_coverage
-        ),
+        qualified,
         key=lambda item: (
             -(item.score or 0.0),
             -item.coverage,
@@ -55,6 +83,7 @@ def build_match_groups(
             str(item.candidate.right.occurrence_iri),
         ),
     )
+
     by_member: dict[URIRef, MatchGroup] = {}
 
     for link in ranked:
@@ -67,6 +96,9 @@ def build_match_groups(
         left_members = left_group.members if left_group else (left,)
         right_members = right_group.members if right_group else (right,)
         if any(has_conflict(a, b) for a in left_members for b in right_members):
+            continue
+
+        if not all_pairs_qualify(left_members, right_members):
             continue
 
         members = tuple(sorted(

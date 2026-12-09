@@ -21,6 +21,7 @@ from rdflib import (
     RDFS,
     URIRef,
     RDF,
+    Literal
 )
 from ontology_population.revision import (
     GraphRevision,
@@ -34,6 +35,7 @@ from tkinter import (
 )
 
 from ontology_population.storage import save_review_report
+from ontology_population.bindings import source_id_from_occurrence
 from ontology.models import OntologyConcept
 from ontology.loader import load_ontology_source
 from ontology.reader import OntologySource
@@ -54,9 +56,25 @@ def _local_name(iri: str) -> str:
     return unquote(name) or iri
 
 
-def _label(graph: Graph, iri: URIRef) -> str:
-    label = graph.value(iri, RDFS.label)
-    return str(label) if label is not None else _local_name(str(iri))
+def _label(graph: Graph, iri: URIRef, *, schema: Graph | None = None) -> str:
+    language_order = {"ro": 0, "en": 1, "": 2}
+    candidates = []
+
+    for source_order, source in enumerate((graph, schema)):
+        if source is None:
+            continue
+
+        for label in source.objects(iri, RDFS.label):
+            if not isinstance(label, Literal):
+                continue
+
+            language = (label.language or "").lower().split("-", 1)[0]
+            if language in language_order:
+                candidates.append(
+                    (language_order[language], source_order, str(label))
+                )
+
+    return min(candidates)[2] if candidates else _local_name(str(iri))
 
 def _source_text(observation: dict[str, Any]) -> str:
     names = {
@@ -201,15 +219,68 @@ def _reasoning_description(
     lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau identitatea obiectelor."])
     return summary, "\n".join(lines), colors.get(state, "firebrick")
 
-
-class ClassSearchDialog(simpledialog.Dialog):
-    def __init__(self, parent: tk.Misc, classes: tuple[OntologyConcept, ...]) -> None:
-        self.classes = classes
-        self.matches: list[OntologyConcept] = []
-        self.result: URIRef | None = None
-        super().__init__(parent, title="Alege clasa nouă")
+class IriChoiceDialog(simpledialog.Dialog):
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        choices: set[URIRef],
+        revision: GraphRevision,
+    ) -> None:
+        self.options = sorted(
+            (
+                f"{_label(revision.graph, iri, schema=revision.ontology_graph)} — {iri}",
+                iri,
+            )
+            for iri in choices
+        )
+        super().__init__(parent, title=title)
 
     def body(self, master):
+        self.choice = ttk.Combobox(
+            master,
+            state="readonly",
+            width=64,
+            values=[label for label, _ in self.options],
+        )
+        self.choice.pack(fill="x", padx=8, pady=8)
+        return self.choice
+
+    def validate(self) -> bool:
+        if self.choice.current() >= 0:
+            return True
+        self.bell()
+        return False
+
+    def apply(self) -> None:
+        self.result = self.options[self.choice.current()][1]
+
+class ClassSearchDialog(simpledialog.Dialog):
+    def __init__(
+            self,
+            parent: tk.Misc,
+            classes: tuple[OntologyConcept, ...],
+            *,
+            sources: tuple[str, ...] = (),
+    ) -> None:
+        self.classes = classes
+        self.sources = sources
+        self.matches: list[OntologyConcept] = []
+        self.result: URIRef | None = None
+        self.source_choice: ttk.Combobox | None = None
+        self.source_index: int | None = None
+        title = "Adaugă apariție din observație" if sources else "Alege clasa nouă"
+        super().__init__(parent, title=title)
+
+    def body(self, master):
+        if self.sources:
+            ttk.Label(master, text="Apariție din observația sursă").pack(anchor="w")
+            self.source_choice = ttk.Combobox(
+                master, state="readonly", values=self.sources, width=56,
+            )
+            self.source_choice.pack(fill="x", pady=(0, 8))
+            self.source_choice.current(0)
+
         ttk.Label(master, text="Caută după nume, etichetă sau sinonim").pack(anchor="w")
         self.query = tk.StringVar(master=self)
         entry = ttk.Entry(master, textvariable=self.query, width=56)
@@ -255,6 +326,8 @@ class ClassSearchDialog(simpledialog.Dialog):
 
     def apply(self) -> None:
         self.result = URIRef(self.matches[self.results.curselection()[0]].iri)
+        if self.source_choice is not None:
+            self.source_index = self.source_choice.current()
 
 class OntologyReview(ttk.Frame):
     def __init__(
@@ -331,6 +404,22 @@ class OntologyReview(ttk.Frame):
             command=self._change_type,
         )
         self.change_type_button.pack(anchor="w", pady=(6, 0))
+
+        self.add_occurrence_button = ttk.Button(
+            detail_panel,
+            text="Adaugă apariție din observație…",
+            state="disabled",
+            command=self._add_source_occurrence,
+        )
+        self.add_occurrence_button.pack(anchor="w", pady=(6, 0))
+
+        self.add_relation_button = ttk.Button(
+            detail_panel,
+            text="Adaugă relație…",
+            state="disabled",
+            command=self._add_relation,
+        )
+        self.add_relation_button.pack(anchor="w", pady=(6, 0))
 
         relations_panel = ttk.Frame(detail_panel)
         relations_panel.pack(fill="both", expand=True, pady=(8, 0))
@@ -528,12 +617,18 @@ class OntologyReview(ttk.Frame):
                     if engine in ENGINES:
                         self.reasoner.set(engine)
                         break
+        schema = (
+            self.ontology_source.effective_graph
+            if self.ontology_source is not None
+            else None
+        )
         self.revisions.update({
             frame.analysis_id: GraphRevision(
                 frame.graph,
                 allowed_classes=frozenset(
                     URIRef(concept.iri) for concept in frame.ontology_classes
                 ),
+                ontology_graph=schema
             )
             for frame in frames
         })
@@ -599,6 +694,13 @@ class OntologyReview(ttk.Frame):
             self.tree.see(selected_row)
 
         self._show_individual()
+        can_add = (
+            bool(self._current_revision().allowed_classes)
+            and bool(self._untyped_source_individuals())
+        )
+        self.add_occurrence_button.configure(
+            state="normal" if can_add else "disabled"
+        )
 
     def _show_source(self, frame: ReviewFrame) -> None:
         self.source_photo = None
@@ -638,7 +740,8 @@ class OntologyReview(ttk.Frame):
             self._sync_edit_buttons()
             return
 
-        graph = self._current_revision().graph
+        revision = self._current_revision()
+        graph = revision.graph
         lines = [_label(graph, individual), str(individual), ""]
         for predicate, value in sorted(graph.predicate_objects(individual)):
             if (
@@ -647,7 +750,8 @@ class OntologyReview(ttk.Frame):
                     and isinstance(value, URIRef)
             ):
                 row = self.relation_table.insert("", "end", values=(
-                    _label(graph, predicate), _label(graph, value),
+                    _label(graph, predicate, schema=revision.ontology_graph),
+                    _label(graph, value, schema=revision.ontology_graph),
                 ))
                 self.relations_by_row[row] = (individual, predicate, value)
             else:
@@ -658,6 +762,13 @@ class OntologyReview(ttk.Frame):
         self._sync_edit_buttons()
 
     def _sync_edit_buttons(self, _event=None) -> None:
+        can_add_relation = (
+            self.ontology_source is not None
+            and self._selected_individual() is not None
+        )
+        self.add_relation_button.configure(
+            state="normal" if can_add_relation else "disabled"
+        )
         selected = self.relation_table.selection()
         can_remove = bool(selected and selected[0] in self.relations_by_row)
         self.remove_button.configure(state="normal" if can_remove else "disabled")
@@ -683,6 +794,49 @@ class OntologyReview(ttk.Frame):
             if self._current_revision().remove_relation(relation):
                 self._show_individual()
 
+    def _selected_individual(self) -> URIRef | None:
+        selected = self.tree.selection()
+        return self.individuals_by_row.get(selected[0]) if selected else None
+
+    def _choose_relation_target(
+            self, revision: GraphRevision, subject: URIRef, predicate: URIRef,
+    ) -> URIRef | None:
+        choices = revision.relation_targets() - set(
+            revision.graph.objects(subject, predicate)
+        )
+        if not choices:
+            messagebox.showinfo(
+                "Alege ținta", "Nu există altă țintă disponibilă.", parent=self
+            )
+            return None
+
+        return IriChoiceDialog(self, "Alege ținta", choices, revision).result
+
+    def _add_relation(self) -> None:
+        subject = self._selected_individual()
+        if subject is None:
+            return
+
+        revision = self._current_revision()
+        properties = revision.object_properties()
+        if not properties:
+            messagebox.showinfo(
+                "Adaugă relație",
+                "Ontologia încărcată nu conține proprietăți obiect disponibile.",
+                parent=self,
+            )
+            return
+
+        predicate = IriChoiceDialog(
+            self, "Alege proprietatea", properties, revision
+        ).result
+        if predicate is None:
+            return
+
+        target = self._choose_relation_target(revision, subject, predicate)
+        if target is not None and revision.add_relation((subject, predicate, target)):
+            self._show_individual()
+
     def _change_relation_target(self) -> None:
         selected = self.relation_table.selection()
         relation = self.relations_by_row.get(selected[0]) if selected else None
@@ -690,66 +844,53 @@ class OntologyReview(ttk.Frame):
             return
 
         revision = self._current_revision()
-        graph = revision.graph
         subject, predicate, _ = relation
-        candidates = {
-            iri
-            for individuals in individuals_by_class(graph).values()
-            for iri in individuals
-            if (subject, predicate, iri) not in graph
-        }
-        targets = sorted(candidates, key=lambda iri: (_label(graph, iri).casefold(), iri))
-        if not targets:
-            messagebox.showinfo(
-                "Schimbă ținta",
-                "Nu există altă țintă disponibilă în graful acestui cadru.",
-                parent=self,
-            )
-            return
-
-        dialog = tk.Toplevel(self)
-        dialog.title("Schimbă ținta")
-        dialog.transient(self.winfo_toplevel())
-        form = ttk.Frame(dialog, padding=12)
-        form.pack(fill="both", expand=True)
-        ttk.Label(
-            form, text=f"{_label(graph, subject)} → {_label(graph, predicate)}"
-        ).pack(anchor="w")
-
-        choice = ttk.Combobox(
-            form, state="readonly", width=48,
-            values=[
-                f"{index}. {_label(graph, iri)}"
-                for index, iri in enumerate(targets, start=1)
-            ],
-        )
-        choice.pack(fill="x", pady=6)
-        iri_text = tk.StringVar(master=dialog)
-        ttk.Label(form, textvariable=iri_text, wraplength=400).pack(anchor="w")
-
-        def show_iri(_event=None) -> None:
-            iri_text.set(str(targets[choice.current()]))
-
-        def apply() -> None:
-            if revision.replace_relation_target(relation, targets[choice.current()]):
-                dialog.destroy()
-                self._show_individual()
-
-        choice.bind("<<ComboboxSelected>>", show_iri)
-        choice.current(0)
-        show_iri()
-        actions = ttk.Frame(form)
-        actions.pack(anchor="e", pady=(8, 0))
-        ttk.Button(actions, text="Renunță", command=dialog.destroy).pack(side="left")
-        ttk.Button(actions, text="Aplică", command=apply).pack(side="left", padx=(6, 0))
-        dialog.grab_set()
-        choice.focus_set()
+        target = self._choose_relation_target(revision, subject, predicate)
+        if target is not None and revision.replace_relation_target(relation, target):
+            self._show_individual()
 
     def _selected_type(self) -> tuple[URIRef, URIRef] | None:
         selection = self.tree.selection()
         if selection and (row := selection[0]) in self.types_by_row:
             return self.individuals_by_row[row], self.types_by_row[row]
         return None
+
+    def _untyped_source_individuals(self) -> list[tuple[URIRef, str]]:
+        frame = self.frames[self.selector.current()]
+        typed = set(self.individuals_by_row.values())
+        candidates = []
+
+        for entity in frame.observation["entities"]:
+            source_id = source_id_from_occurrence(entity["id"])
+            reserved_iri = frame.entity_iris_by_source_id.get(source_id)
+            if reserved_iri is None:
+                continue
+
+            individual = URIRef(reserved_iri)
+            if individual not in typed:
+                label = f"{entity['name']} · {entity['location']} · {source_id}"
+                candidates.append((individual, label))
+
+        return candidates
+
+    def _add_source_occurrence(self) -> None:
+        frame = self.frames[self.selector.current()]
+        revision = self._current_revision()
+        candidates = self._untyped_source_individuals()
+        if not candidates or not frame.ontology_classes:
+            return
+
+        dialog = ClassSearchDialog(
+            self,
+            frame.ontology_classes,
+            sources=tuple(label for _, label in candidates),
+        )
+        if dialog.result is None or dialog.source_index is None:
+            return
+
+        individual, _ = candidates[dialog.source_index]
+        if revision.add_type(individual, dialog.result):
+            self._render_tree((individual, dialog.result))
 
     def _change_type(self) -> None:
         current_type = self._selected_type()

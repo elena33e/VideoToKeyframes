@@ -1,5 +1,5 @@
 """Copia de lucru a unui graf și istoricul modificărilor."""
-
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from rdflib import Graph, OWL, RDF, URIRef
@@ -10,7 +10,7 @@ Relation = tuple[URIRef, URIRef, URIRef]
 
 @dataclass(frozen=True)
 class TripleChange:
-    removed: Relation
+    removed: Relation | None
     added: Relation | None = None
 
 
@@ -20,13 +20,27 @@ class GraphRevision:
         candidate: Graph,
         *,
         allowed_classes: frozenset[URIRef] = frozenset(),
+        ontology_graph: Graph | None = None
     ) -> None:
         self.allowed_classes = allowed_classes
+        self.ontology_graph = ontology_graph
         self.graph = Graph(identifier=candidate.identifier)
         self.graph += candidate
         self._history: list[TripleChange] = []
+        self._listeners: list[Callable[["GraphRevision"], None]] = []
         self._hashed_triples: frozenset[tuple] | None = None
         self._cached_sha256: str | None = None
+
+    def add_listener(
+        self, listener: Callable[["GraphRevision"], None]
+    ) -> None:
+        """Abonează o funcție apelată după fiecare modificare sau anulare."""
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener(self)
 
     @property
     def can_undo(self) -> bool:
@@ -55,13 +69,44 @@ class GraphRevision:
             return False
         return self._apply_change(TripleChange(removed=relation))
 
+    def object_properties(self) -> set[URIRef]:
+        if self.ontology_graph is None:
+            return set()
+
+        excluded = {RDF.type, OWL.sameAs, OWL.differentFrom}
+        return {
+            iri
+            for iri in self.ontology_graph.subjects(RDF.type, OWL.ObjectProperty)
+            if isinstance(iri, URIRef) and iri not in excluded
+        }
+
+    def relation_targets(self) -> set[URIRef]:
+        targets = {
+            iri for iri in self.graph.subjects(RDF.type)
+            if isinstance(iri, URIRef)
+        }
+        if self.ontology_graph is not None:
+            targets.update(
+                iri
+                for iri in self.ontology_graph.subjects(RDF.type, OWL.NamedIndividual)
+                if isinstance(iri, URIRef)
+            )
+        return targets
+
+    def add_relation(self, relation: Relation) -> bool:
+        subject, predicate, target = relation
+        if (
+                not any(self.graph.objects(subject, RDF.type))
+                or predicate not in self.object_properties()
+                or target not in self.relation_targets()
+        ):
+            return False
+
+        return self._apply_change(TripleChange(removed=None, added=relation))
+
     def replace_relation_target(self, relation: Relation, target: URIRef) -> bool:
         subject, predicate, _ = relation
-        if (
-            predicate == RDF.type
-            or not isinstance(target, URIRef)
-            or not any(self.graph.objects(target, RDF.type))
-        ):
+        if predicate == RDF.type or target not in self.relation_targets():
             return False
 
         return self._apply_change(
@@ -79,16 +124,31 @@ class GraphRevision:
             added=(individual, RDF.type, new_class),
         ))
 
-    def _apply_change(self, change: TripleChange) -> bool:
-        if change.removed not in self.graph:
-            return False
-        if change.added is not None and change.added in self.graph:
+    def add_type(self, individual: URIRef, class_iri: URIRef) -> bool:
+        if class_iri not in self.allowed_classes:
             return False
 
-        self.graph.remove(change.removed)
-        if change.added is not None:
-            self.graph.add(change.added)
+        return self._apply_change(TripleChange(
+            removed=None,
+            added=(individual, RDF.type, class_iri),
+        ))
+
+    def _apply_change(self, change: TripleChange) -> bool:
+        removed, added = change.removed, change.added
+        if removed is None and added is None:
+            return False
+        if removed is not None and removed not in self.graph:
+            return False
+        if added is not None and added in self.graph:
+            return False
+
+        if removed is not None:
+            self.graph.remove(removed)
+        if added is not None:
+            self.graph.add(added)
+
         self._history.append(change)
+        self._notify()
         return True
 
     def undo(self) -> bool:
@@ -98,6 +158,9 @@ class GraphRevision:
         change = self._history[-1]
         if change.added is not None:
             self.graph.remove(change.added)
-        self.graph.add(change.removed)
+        if change.removed is not None:
+            self.graph.add(change.removed)
+
         self._history.pop()
+        self._notify()
         return True
