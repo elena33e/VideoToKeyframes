@@ -3,7 +3,7 @@
 import unittest
 
 from evaluation.frame_gold import FrameGold
-from evaluation.identity_metrics import pair_scores, shares_class
+from evaluation.identity_metrics import group_scores, pair_scores, shares_class
 from evaluation.population_metrics import evaluate_population, same_class
 from evaluation.report import (
     build_report,
@@ -82,6 +82,56 @@ class ReportTest(unittest.TestCase):
         self.assertIn("0.667", page)
         self.assertLess(page.index("cu_erori.jpeg"), page.index("perfect.jpeg"))
         self.assertIn("file:///C:/cadre/perfect.jpeg", page)
+
+    def group_views(self):
+        a1 = identity_fixtures.appearance("a1", "f1", "ou1")
+        a2 = identity_fixtures.appearance("a2", "f2", "ou1")
+        b1 = identity_fixtures.appearance("b1", "f1", "ou2")
+        b2 = identity_fixtures.appearance("b2", "f2", "ou3")
+        groups = identity_fixtures.groups_of(("a1", "a2"), ("b1", "b2"))
+        aligned = (a1, a2, b1, b2)
+        return aligned, {"groups_all": group_scores(aligned, groups)}
+
+    def test_identity_section_has_group_views(self):
+        aligned, views = self.group_views()
+
+        identity = identity_section({}, aligned, 2, {}, views)
+
+        section = identity["groups"]["groups_all"]
+        self.assertEqual(section["entities"], 1)
+        self.assertEqual(section["groups"], 2)
+        self.assertEqual(section["recognized"], 1)
+        self.assertEqual(section["uniform"], 1)
+        self.assertEqual(section["uniform_precision"], 0.5)
+        self.assertEqual(section["recognized_scores"]["precision"], 0.5)
+        self.assertEqual(section["recognized_scores"]["recall"], 1.0)
+        self.assertEqual(len(section["mixed_groups"]), 1)
+        self.assertEqual(len(section["mixed_groups"][0]), 2)
+
+    def test_identity_section_without_group_views_has_empty_groups(self):
+        a = identity_fixtures.appearance("a", "f1", "ou1")
+
+        identity = identity_section({}, (a,), 0, {})
+
+        self.assertEqual(identity["groups"], {})
+
+    def test_html_shows_group_views(self):
+        aligned, views = self.group_views()
+        identity = identity_section({}, aligned, 2, {}, views)
+        report = build_report(
+            session_id="s1",
+            created_at="2026-12-10T12:00:00+00:00",
+            git_commit=None,
+            inputs={},
+            gold=self.gold,
+            population={"original_strict": self.evaluation},
+            identity=identity,
+        )
+
+        page = render_report_html(report)
+
+        self.assertIn("Vederea pe grupuri", page)
+        self.assertIn("Grupuri amestecate", page)
 
     def test_report_is_json_serializable(self):
         import json

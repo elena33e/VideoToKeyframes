@@ -8,10 +8,12 @@ from rdflib import URIRef
 from evaluation.identity_metrics import (
     AlignedAppearance,
     align_appearances,
+    group_scores,
     pair_scores,
     same_group,
     shares_class,
     unambiguous,
+
 )
 from evaluation.population_metrics import evaluate_frame, same_class
 import tests.evaluation.test_population_metrics as metric_fixtures
@@ -99,6 +101,67 @@ class IdentityMetricsTest(unittest.TestCase):
         for error in evaluation.errors:
             kinds.append(error.kind)
         self.assertEqual(sorted(kinds), ["fn", "fp"])
+
+    def test_group_views_recognized_and_mixed(self):
+        a1 = appearance("a1", "f1", "o1")
+        a2 = appearance("a2", "f2", "o1")
+        b1 = appearance("b1", "f1", "o2")
+        b2 = appearance("b2", "f2", "o2")
+        c1 = appearance("c1", "f3", "o3")
+        groups = groups_of(("a1", "a2"), ("b1", "b2", "c1"))
+
+        evaluation = group_scores((a1, a2, b1, b2, c1), groups)
+
+        # Entități cu cel puțin două apariții: o1, o2 (o3 are una singură).
+        self.assertEqual(evaluation.entities, 2)
+        self.assertEqual(evaluation.groups, 2)
+        self.assertEqual(evaluation.recognized, 1)
+        self.assertEqual(evaluation.uniform, 1)
+        self.assertEqual(evaluation.recognized_scores.precision, 0.5)
+        self.assertEqual(evaluation.recognized_scores.recall, 0.5)
+        self.assertEqual(evaluation.uniform_precision, 0.5)
+        self.assertEqual(len(evaluation.mixed_groups), 1)
+        labels = []
+        for member in evaluation.mixed_groups[0]:
+            labels.append(member.label)
+        self.assertEqual(labels, ["b1", "b2", "c1"])
+
+    def test_partial_group_is_uniform_but_not_recognized(self):
+        a1 = appearance("a1", "f1", "o1")
+        a2 = appearance("a2", "f2", "o1")
+        a3 = appearance("a3", "f3", "o1")
+
+        evaluation = group_scores((a1, a2, a3), groups_of(("a1", "a2")))
+
+        self.assertEqual(evaluation.entities, 1)
+        self.assertEqual(evaluation.uniform, 1)
+        self.assertEqual(evaluation.recognized, 0)
+        self.assertEqual(evaluation.recognized_scores.false_negatives, 1)
+        self.assertEqual(evaluation.uniform_precision, 1.0)
+
+    def test_groups_are_restricted_to_the_given_appearances(self):
+        a1 = appearance("a1", "f1", "o1")
+        a2 = appearance("a2", "f2", "o1")
+        groups = groups_of(("a1", "a2", "spurious"), ("a1x", "spurious2"))
+
+        evaluation = group_scores((a1, a2), groups)
+
+        # Prima grupă rămâne cu a1, a2 și e recunoscută; a doua nu mai are
+        # două apariții primite și nu se numără.
+        self.assertEqual(evaluation.groups, 1)
+        self.assertEqual(evaluation.recognized, 1)
+
+    def test_objects_with_one_appearance_are_not_entities(self):
+        a1 = appearance("a1", "f1", "o1")
+        c1 = appearance("c1", "f2", "o3")
+
+        evaluation = group_scores((a1, c1), ())
+
+        self.assertEqual(evaluation.entities, 0)
+        self.assertEqual(evaluation.groups, 0)
+        self.assertIsNone(evaluation.recognized_scores.precision)
+        self.assertIsNone(evaluation.recognized_scores.recall)
+        self.assertIsNone(evaluation.uniform_precision)
 
     def test_ungrouped_appearances_are_never_the_same(self):
         predicted = same_group(groups_of(("a", "b")))

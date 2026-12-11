@@ -22,6 +22,7 @@ from evaluation.frame_sheet import (
 )
 from evaluation.identity_metrics import (
     align_appearances,
+group_scores,
     pair_scores,
     propose_groups,
     same_group,
@@ -202,6 +203,10 @@ def main() -> None:
         minimum_coverage=arguments.min_coverage,
     )
     grouped = same_group(groups)
+    group_views = {
+        "groups_all": group_scores(aligned, groups),
+        "groups_unambiguous": group_scores(clear, groups),
+    }
 
     identity = identity_section(
         {
@@ -218,6 +223,7 @@ def main() -> None:
             "scoring": "ScoringSettings implicite (necalibrate)",
             "existing_decisions": "neincluse",
         },
+        group_views,
     )
 
     report = build_report(
@@ -267,6 +273,15 @@ def main() -> None:
         "Identitate (matcher): "
         f"P={matcher_scores['precision']} R={matcher_scores['recall']}"
     )
+
+    recognized = identity["groups"]["groups_all"]
+    print(
+        "Grupuri (recunoscute): "
+        f"{recognized['recognized']}/{recognized['groups']} grupuri, "
+        f"{recognized['entities']} entități; "
+        f"uniforme {recognized['uniform']}/{recognized['groups']}"
+    )
+
     print(f"JSON: {json_path}")
     print(f"HTML: {html_path}")
 
