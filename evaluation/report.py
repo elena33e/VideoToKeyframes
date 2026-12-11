@@ -3,6 +3,8 @@
 import html
 from pathlib import Path, PureWindowsPath
 
+from ontology.names import local_name
+
 from .frame_gold import FrameGold, GoldObject
 from .identity_metrics import (
     AlignedAppearance,
@@ -34,16 +36,10 @@ GROUP_VARIANTS = (
 MAX_PAIR_ERRORS = 300
 
 
-def _local_name(iri) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
-
-
 def _class_names(classes) -> list[str]:
     names = []
     for class_iri in classes:
-        names.append(_local_name(class_iri))
+        names.append(local_name(class_iri))
     return names
 
 

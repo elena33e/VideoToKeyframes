@@ -7,6 +7,7 @@ from rdflib import Graph, Namespace, OWL, RDF, RDFS, URIRef
 
 from interpretation.config import OBSERVATION_NAMESPACE
 
+from ontology.names import local_name
 from ontology_population.bindings import source_id_from_occurrence
 from ontology_population.population_graphs import populations_graph_iri
 from session_context.characteristics.graph import CTX
@@ -195,7 +196,7 @@ def predicted_individuals(
 
         label_value = graph.value(individual, RDFS.label)
         if label_value is None:
-            label = _local_name(individual)
+            label = local_name(individual)
         else:
             label = str(label_value)
 
@@ -211,12 +212,6 @@ def predicted_individuals(
         )
 
     return tuple(individuals)
-
-
-def _local_name(iri: URIRef) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
 
 
 def predicted_entities(
@@ -239,7 +234,7 @@ def predicted_entities(
 
         label_value = graph.value(individual, RDFS.label)
         if label_value is None:
-            label = _local_name(individual)
+            label = local_name(individual)
         else:
             label = str(label_value)
 

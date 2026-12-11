@@ -38,6 +38,7 @@ from evaluation.population_load import (
 from evaluation.population_metrics import evaluate_population, same_class
 from evaluation.report import build_report, identity_section, render_report_html
 from ontology.catalog import load_ontology_with_source
+from ontology.names import local_name
 from session_context.persistence import load_session_context
 
 
@@ -68,18 +69,12 @@ def git_commit(directory: Path) -> str | None:
     return result.stdout.strip()
 
 
-def _local_name(iri) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
-
-
 def check_values(gold, ontology_graph, hierarchy: ClassHierarchy) -> None:
     """Valorile din foaie trebuie să fie indivizi existenți ai ontologiei."""
     known = set()
     for subject in ontology_graph.subjects():
         if hierarchy.is_individual(subject):
-            known.add(_local_name(subject))
+            known.add(local_name(subject))
 
     errors = []
     for gold_object in gold.objects:

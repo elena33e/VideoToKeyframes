@@ -6,15 +6,11 @@ clase și nu presupune o ontologie de nivel superior anume.
 
 from rdflib import Graph, OWL, RDF, RDFS, URIRef
 
+from ontology.names import local_name
+
 
 TOP_CLASSES = {OWL.Thing, RDFS.Resource}
 NO_PARENT_GROUP = "(fără superclasă)"
-
-
-def _local_name(iri) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
 
 
 class ClassHierarchy:
@@ -77,7 +73,7 @@ class ClassHierarchy:
             return NO_PARENT_GROUP
         names = []
         for parent in parents:
-            names.append(_local_name(parent))
+            names.append(local_name(parent))
         return " + ".join(names)
 
     def is_individual(self, iri) -> bool:

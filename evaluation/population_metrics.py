@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from ontology.names import local_name
+
 from .frame_gold import FrameGold, GoldObject
 from .population_load import PredictedEntity
 
@@ -314,12 +316,6 @@ def hierarchical_scores(
     )
 
 
-def _local_name(iri) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
-
-
 def value_scores(frames: tuple[FrameResult, ...]) -> Scores:
     """Valorile (indivizi predefiniți) pe perechile potrivite.
 
@@ -339,7 +335,7 @@ def value_scores(frames: tuple[FrameResult, ...]) -> Scores:
             expected = set(gold.values)
             found = set()
             for value in entity.values:
-                found.add(_local_name(value))
+                found.add(local_name(value))
             true_positives = true_positives + len(expected & found)
             false_positives = false_positives + len(found - expected)
             false_negatives = false_negatives + len(expected - found)
