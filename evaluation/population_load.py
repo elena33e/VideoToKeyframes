@@ -7,6 +7,7 @@ from rdflib import Graph, Namespace, OWL, RDF, RDFS, URIRef
 
 from interpretation.config import OBSERVATION_NAMESPACE
 
+from ontology.names import local_name
 from ontology_population.bindings import source_id_from_occurrence
 from ontology_population.population_graphs import populations_graph_iri
 from session_context.characteristics.graph import CTX
@@ -157,6 +158,14 @@ def _classes_of(graph: Graph, individual: URIRef) -> tuple[URIRef, ...]:
     return tuple(classes)
 
 
+def _label_of(graph: Graph, individual: URIRef) -> str:
+    """rdfs:label al individului, altfel numele lui local."""
+    label_value = graph.value(individual, RDFS.label)
+    if label_value is None:
+        return local_name(individual)
+    return str(label_value)
+
+
 def predicted_individuals(
     context: SessionContext,
     record: FramePopulation,
@@ -193,11 +202,7 @@ def predicted_individuals(
             if is_ontology_individual(value):
                 values.add(value)
 
-        label_value = graph.value(individual, RDFS.label)
-        if label_value is None:
-            label = _local_name(individual)
-        else:
-            label = str(label_value)
+        label = _label_of(graph, individual)
 
         individuals.append(
             PredictedEntity(
@@ -211,12 +216,6 @@ def predicted_individuals(
         )
 
     return tuple(individuals)
-
-
-def _local_name(iri: URIRef) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
 
 
 def predicted_entities(
@@ -235,13 +234,9 @@ def predicted_entities(
         if individual is None or individual not in used:
             continue
 
-        classes = list(_classes_of(graph, individual))
+        classes = _classes_of(graph, individual)
 
-        label_value = graph.value(individual, RDFS.label)
-        if label_value is None:
-            label = _local_name(individual)
-        else:
-            label = str(label_value)
+        label = _label_of(graph, individual)
 
         entities.append(
             PredictedEntity(
@@ -249,7 +244,7 @@ def predicted_entities(
                 occurrence_iri=occurrence,
                 individual_iri=individual,
                 label=label,
-                classes=tuple(classes),
+                classes=classes,
             )
         )
 

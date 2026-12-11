@@ -3,6 +3,8 @@
 import html
 from pathlib import Path, PureWindowsPath
 
+from ontology.names import local_name
+
 from .frame_gold import FrameGold, GoldObject
 from .identity_metrics import (
     AlignedAppearance,
@@ -34,16 +36,10 @@ GROUP_VARIANTS = (
 MAX_PAIR_ERRORS = 300
 
 
-def _local_name(iri) -> str:
-    text = str(iri)
-    after_hash = text.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
-
-
 def _class_names(classes) -> list[str]:
     names = []
     for class_iri in classes:
-        names.append(_local_name(class_iri))
+        names.append(local_name(class_iri))
     return names
 
 
@@ -180,6 +176,7 @@ def _appearance_dict(appearance: AlignedAppearance) -> dict:
         "ambiguous": appearance.ambiguous,
     }
 
+
 def group_section(evaluation: GroupEvaluation) -> dict:
     mixed = []
     for members in evaluation.mixed_groups:
@@ -198,6 +195,7 @@ def group_section(evaluation: GroupEvaluation) -> dict:
         "uniform_precision": evaluation.uniform_precision,
         "mixed_groups": mixed,
     }
+
 
 def identity_section(
     evaluations: dict[str, PairEvaluation],
@@ -503,6 +501,7 @@ def _frame_block(frame: dict) -> str:
     parts.append("</table></div></div>")
     return "\n".join(parts)
 
+
 GROUPS_HEADER = (
     "<tr><th>Variantă</th><th>Entități</th><th>Grupuri</th>"
     "<th>Recunoscute</th><th>Uniforme</th><th>Precizie recunoscute</th>"
@@ -538,6 +537,7 @@ def _mixed_groups(result: dict) -> str:
         parts.append("<li>" + " | ".join(cells) + "</li>")
     parts.append("</ul>")
     return "\n".join(parts)
+
 
 def _identity_errors(result: dict) -> str:
     parts = []

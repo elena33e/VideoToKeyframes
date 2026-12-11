@@ -1,0 +1,448 @@
+"""Verificarea și confirmarea grupurilor propuse pentru un clip."""
+
+import unittest
+from dataclasses import asdict
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
+
+from ontology.reader import OntologySource
+from ontology_population.review import build_review_frames
+from ontology_population.revision import GraphRevision
+from ontology_population.state import prepare_population_state
+from reasoning.cache import ReasoningCache
+from session_context.graph import build_session_context, occurrence_frames
+from session_context.identity.abox import prepare_clip_abox
+from session_context.identity.clip_matching.grouping import MatchGroup
+from session_context.identity.clip_matching.matcher import (
+    MatchCandidate,
+    MatchOccurrence,
+)
+from session_context.identity.clip_matching.scoring import CandidateScore
+from session_context.identity.graph import (
+    object_for_occurrence,
+    record_identity_decision,
+)
+from session_context.identity.models import IdentityDecision, TrackedObject
+from session_context.identity.resolution.confirmation import (
+    apply_clip_match_confirmation,
+    prepare_clip_match_confirmation,
+)
+from session_context.identity.resolution.reasoning import (
+    ClipMatchProposals,
+    clip_match_snapshot,
+    propose_clip_match_groups,
+    verify_selected_match_groups,
+)
+
+import tests.ontology_population.test_population_sources as fixtures
+
+
+ITEM = URIRef("https://example.test/population#Item")
+FRAME_COUNT = 4
+SCORES_TARGET = "session_context.identity.resolution.reasoning.iter_clip_scores"
+
+
+class ClipReasoningTest(unittest.TestCase):
+    def setUp(self):
+        population_fixture = fixtures.PopulationSourcesTest()
+        population_fixture.setUp()
+
+        observations = []
+        for index in range(FRAME_COUNT):
+            observations.append(population_fixture.observation(f"frame-{index}"))
+
+        populated = population_fixture.populate(observations)
+        session = population_fixture.session_document()
+        self.context = build_session_context(session)
+        self.source = OntologySource(
+            path=Path(__file__).resolve(),
+            graph=Graph().parse(data=fixtures.ONTOLOGY, format="turtle"),
+            rdf_format="turtle",
+            source_sha256=sha256(fixtures.ONTOLOGY.encode()).hexdigest(),
+        )
+
+        sources = {}
+        for analysis_id, saved in population_fixture.saved.items():
+            sources[analysis_id] = {
+                "frame_id": saved["frame_id"],
+                "image_path": None,
+                "image_sha256": saved["image_sha256"],
+            }
+        report = {
+            "ontology_source_sha256": self.source.source_sha256,
+            "sources": sources,
+            **asdict(populated),
+        }
+
+        frames = build_review_frames(session, report)
+        revisions = {}
+        for frame in frames:
+            revisions[frame.analysis_id] = GraphRevision(frame.graph)
+
+        frame_by_occurrence = occurrence_frames(self.context)
+        self.graphs = {}
+        self.individuals = {}
+        self.frame_ids = {}
+        occurrences = []
+        for frame in frames:
+            occurrence = URIRef(frame.observation["entities"][0]["id"])
+            individual = URIRef(frame.entity_iris_by_source_id["e1"])
+            graph = revisions[frame.analysis_id].graph
+            graph.add((individual, RDF.type, ITEM))
+
+            self.graphs[occurrence] = graph
+            self.individuals[occurrence] = individual
+            self.frame_ids[occurrence] = frame_by_occurrence[occurrence]
+            occurrences.append(occurrence)
+
+        self.a, self.b, self.c, self.d = occurrences
+        self.population = prepare_population_state(
+            frames, revisions, context=self.context, ontology_source=self.source,
+        )
+        self.cache = Mock(spec=ReasoningCache)
+        self.cache.verify.return_value = {"status": "consistent"}
+
+    def match_occurrence(self, occurrence):
+        return MatchOccurrence(
+            occurrence_iri=occurrence,
+            individual_iri=self.individuals[occurrence],
+            frame_id=self.frame_ids[occurrence],
+            classes=(ITEM,),
+        )
+
+    def link(self, left, right, score):
+        candidate = MatchCandidate(
+            self.match_occurrence(left),
+            self.match_occurrence(right),
+        )
+        return CandidateScore(
+            candidate=candidate,
+            comparisons=(),
+            score=score,
+            coverage=1.0,
+        )
+
+    def group_of(self, *links):
+        occurrences = set()
+        for link in links:
+            occurrences.add(link.candidate.left.occurrence_iri)
+            occurrences.add(link.candidate.right.occurrence_iri)
+
+        members = []
+        for occurrence in sorted(occurrences, key=str):
+            members.append(self.match_occurrence(occurrence))
+        return MatchGroup(tuple(members), tuple(links))
+
+    def proposals_for(self, *groups):
+        abox = prepare_clip_abox(
+            self.context, self.population, self.source, use_revisions=True,
+        )
+        snapshot = clip_match_snapshot(
+            self.context, abox.graph_fingerprints, self.source,
+        )
+        return ClipMatchProposals(groups=tuple(groups), snapshot=snapshot)
+
+    def record_decision(self, left, right, outcome, tracked=None):
+        object_id = tracked.object_id if tracked is not None else None
+        record_identity_decision(
+            self.context,
+            IdentityDecision(
+                session_id=self.context.session_id,
+                left_occurrence_iri=str(left),
+                right_occurrence_iri=str(right),
+                outcome=outcome,
+                object_id=object_id,
+                decided_by="operator",
+                justification="Decizie de test.",
+            ),
+            new_object=tracked,
+        )
+
+    def verify(self, proposals, *groups):
+        return verify_selected_match_groups(
+            proposals,
+            groups,
+            context=self.context,
+            population=self.population,
+            ontology_source=self.source,
+            cache=self.cache,
+        )
+
+    def prepare(self, proposals, *groups):
+        return prepare_clip_match_confirmation(
+            proposals,
+            groups,
+            context=self.context,
+            population=self.population,
+            ontology_source=self.source,
+            cache=self.cache,
+            decided_by="operator",
+            justification="Verificat manual.",
+        )
+
+    def apply(self, prepared):
+        return apply_clip_match_confirmation(
+            prepared,
+            context=self.context,
+            population=self.population,
+            ontology_source=self.source,
+        )
+
+    def stored_quads(self):
+        return set(self.context.dataset.quads((None, None, None, None)))
+
+    def member_iris(self, group):
+        iris = set()
+        for member in group.members:
+            iris.add(member.occurrence_iri)
+        return iris
+
+    # --- propunere -----------------------------------------------------
+
+    def propose(self):
+        scores = (
+            self.link(self.a, self.b, 0.95),
+            self.link(self.b, self.c, 0.90),
+            self.link(self.a, self.c, 0.85),
+        )
+
+        def fake_scores(*args, **kwargs):
+            return iter(scores)
+
+        with patch(SCORES_TARGET, fake_scores):
+            return propose_clip_match_groups(
+                context=self.context,
+                population=self.population,
+                ontology_source=self.source,
+                minimum_score=0.70,
+                minimum_coverage=0.50,
+            )
+
+    def test_groups_are_proposed_when_no_decision_blocks_a_pair(self):
+        proposals = self.propose()
+
+        self.assertEqual(1, len(proposals.groups))
+        self.assertEqual(
+            {self.a, self.b, self.c},
+            self.member_iris(proposals.groups[0]),
+        )
+
+    def test_different_objects_decision_blocks_the_merge(self):
+        self.record_decision(self.a, self.c, "different_objects")
+
+        proposals = self.propose()
+
+        self.assertEqual(1, len(proposals.groups))
+        self.assertEqual(
+            {self.a, self.b},
+            self.member_iris(proposals.groups[0]),
+        )
+
+    # --- verificare ----------------------------------------------------
+
+    def test_existing_decisions_enter_the_baseline(self):
+        tracked = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.c, "same_object", tracked)
+        self.record_decision(self.a, self.b, "unresolved")
+        group = self.group_of(self.link(self.b, self.d, 0.9))
+        proposals = self.proposals_for(group)
+        before = self.stored_quads()
+
+        check = self.verify(proposals, group)
+
+        baseline = self.cache.verify.call_args_list[0].args[1]
+        checked = self.cache.verify.call_args_list[1].args[1]
+        self.assertEqual("compatible", check.status)
+        self.assertEqual(
+            1, len(list(baseline.triples((None, OWL.sameAs, None)))),
+        )
+        self.assertFalse(any(baseline.triples((None, OWL.differentFrom, None))))
+        self.assertEqual(1, len(set(checked) - set(baseline)))
+        self.assertEqual(before, self.stored_quads())
+
+    def test_baseline_and_engine_failures_have_distinct_statuses(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+
+        for status, expected in (
+            ("inconsistent", "baseline_inconsistent"),
+            ("error", "error"),
+        ):
+            with self.subTest(status=status):
+                self.cache.reset_mock()
+                self.cache.verify.return_value = {"status": status}
+
+                check = self.verify(proposals, group)
+
+                self.assertEqual(expected, check.status)
+                self.cache.verify.assert_called_once()
+
+        self.cache.reset_mock()
+        self.cache.verify.return_value = None
+        self.cache.verify.side_effect = [
+            {"status": "consistent"},
+            {"status": "error"},
+        ]
+        self.assertEqual("error", self.verify(proposals, group).status)
+
+    def test_selection_must_come_from_the_current_proposals(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        other = self.group_of(self.link(self.c, self.d, 0.9))
+        proposals = self.proposals_for(group)
+
+        with self.assertRaisesRegex(ValueError, "din afara propunerii"):
+            self.verify(proposals, other)
+        with self.assertRaisesRegex(ValueError, "fără duplicate"):
+            self.verify(proposals, group, group)
+        with self.assertRaisesRegex(ValueError, "cel puțin un grup"):
+            self.verify(proposals)
+
+    def test_changed_session_data_invalidates_the_proposals(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+
+        individual = self.individuals[self.a]
+        self.graphs[self.a].add((individual, RDFS.label, Literal("editat")))
+        with self.assertRaisesRegex(ValueError, "Datele sesiunii s-au schimbat"):
+            self.verify(proposals, group)
+
+    def test_new_decision_invalidates_the_proposals(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+
+        self.record_decision(self.c, self.d, "unresolved")
+        with self.assertRaisesRegex(ValueError, "Datele sesiunii s-au schimbat"):
+            self.verify(proposals, group)
+
+    def test_hermit_rejects_a_group_that_contradicts_a_decision(self):
+        self.record_decision(self.a, self.c, "different_objects")
+        self.cache = ReasoningCache()
+        pair_group = self.group_of(self.link(self.a, self.b, 0.9))
+        chain_group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = self.proposals_for(pair_group, chain_group)
+
+        pair_check = self.verify(proposals, pair_group)
+        chain_check = self.verify(proposals, chain_group)
+
+        self.assertEqual("compatible", pair_check.status, pair_check.report)
+        self.assertEqual("incompatible", chain_check.status, chain_check.report)
+        self.assertFalse(
+            any(self.context.identities.triples((None, OWL.sameAs, None)))
+        )
+
+    # --- confirmare ----------------------------------------------------
+
+    def test_confirmation_is_staged_first_and_applied_afterwards(self):
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = self.proposals_for(group)
+        before = self.stored_quads()
+
+        prepared = self.prepare(proposals, group)
+
+        self.assertEqual("compatible", prepared.check.status)
+        self.assertEqual(2, len(prepared.decision_iris))
+        self.assertEqual(before, self.stored_quads())
+
+        decisions = self.apply(prepared)
+
+        self.assertEqual(prepared.decision_iris, decisions)
+        first = object_for_occurrence(self.context, self.a)
+        self.assertIsNotNone(first)
+        self.assertEqual(first, object_for_occurrence(self.context, self.b))
+        self.assertEqual(first, object_for_occurrence(self.context, self.c))
+        self.assertIsNone(object_for_occurrence(self.context, self.d))
+
+    def test_author_and_justification_are_required(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+
+        with self.assertRaisesRegex(ValueError, "autorul și justificarea"):
+            prepare_clip_match_confirmation(
+                proposals,
+                (group,),
+                context=self.context,
+                population=self.population,
+                ontology_source=self.source,
+                cache=self.cache,
+                decided_by=" ",
+                justification="Verificat manual.",
+            )
+
+    def test_incompatible_selection_stages_nothing(self):
+        self.record_decision(self.a, self.c, "different_objects")
+        self.cache = ReasoningCache()
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = self.proposals_for(group)
+
+        prepared = self.prepare(proposals, group)
+
+        self.assertEqual("incompatible", prepared.check.status)
+        self.assertEqual(frozenset(), prepared.additions)
+        self.assertEqual((), prepared.decision_iris)
+        with self.assertRaisesRegex(ValueError, "selecție compatibilă"):
+            self.apply(prepared)
+
+    def test_group_extends_an_object_that_is_already_tracked(self):
+        tracked = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", tracked)
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = self.proposals_for(group)
+
+        prepared = self.prepare(proposals, group)
+        self.apply(prepared)
+
+        # Perechea a-b exista deja, deci se înregistrează doar b-c.
+        self.assertEqual(1, len(prepared.decision_iris))
+        first = object_for_occurrence(self.context, self.a)
+        self.assertEqual(first, object_for_occurrence(self.context, self.c))
+
+    def test_pair_already_recorded_produces_no_decision(self):
+        tracked = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", tracked)
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+
+        prepared = self.prepare(proposals, group)
+
+        self.assertEqual((), prepared.decision_iris)
+        self.assertEqual((), self.apply(prepared))
+
+    def test_group_cannot_unite_two_tracked_objects(self):
+        first = TrackedObject(session_id=self.context.session_id)
+        second = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", first)
+        self.record_decision(self.c, self.d, "same_object", second)
+        group = self.group_of(self.link(self.b, self.c, 0.9))
+        proposals = self.proposals_for(group)
+
+        with self.assertRaisesRegex(ValueError, "două obiecte deja urmărite"):
+            self.prepare(proposals, group)
+
+    def test_apply_rejects_a_session_changed_after_verification(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+        prepared = self.prepare(proposals, group)
+
+        self.record_decision(self.c, self.d, "unresolved")
+
+        with self.assertRaisesRegex(ValueError, "s-au schimbat după verificare"):
+            self.apply(prepared)
+
+
+if __name__ == "__main__":
+    unittest.main()

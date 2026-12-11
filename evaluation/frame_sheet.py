@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ontology.models import ConceptKind, OntologyConcept
+from ontology.names import local_name
 from workflow.models import WorkflowSession
 from workflow.service import get_frame_path, get_selected_frames
 
@@ -93,11 +94,6 @@ def write_frame_sheet(
             ])
 
 
-def _local_name(iri: str) -> str:
-    after_hash = iri.rsplit("#", 1)[-1]
-    return after_hash.rsplit("/", 1)[-1]
-
-
 def _preferred_label(concept: OntologyConcept) -> str:
     for text in concept.labels:
         if text.language == "ro":
@@ -120,7 +116,7 @@ def ontology_classes(
             continue
 
         rows.append((
-            _local_name(concept.iri),
+            local_name(concept.iri),
             _preferred_label(concept),
             concept.iri,
         ))

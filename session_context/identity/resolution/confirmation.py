@@ -17,20 +17,9 @@ from ..models import IdentityDecision, TrackedObject
 from .reasoning import (
     ClipMatchProposals,
     ClipMatchSnapshot,
-    IdentityReasoningResult,
     clip_match_snapshot,
-    verify_identity_selection,
     verify_selected_match_groups,
 )
-from ..llm.service import validate_identity_proposal_snapshot
-
-
-@dataclass(frozen=True)
-class PreparedIdentityConfirmation:
-    result: IdentityReasoningResult
-    check: IdentityGraphCheck
-    additions: frozenset[Triple] = frozenset()
-    decision_iris: tuple[URIRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,83 +111,6 @@ def _apply_identity_additions(
         (subject, predicate, object_, graph)
         for subject, predicate, object_ in additions
     )
-
-
-def prepare_identity_confirmation(
-    result: IdentityReasoningResult,
-    selected: Collection[tuple[URIRef, URIRef]],
-    *,
-    context: SessionContext,
-    population: PopulationState,
-    ontology_source: OntologySource,
-    cache: ReasoningCache,
-    decided_by: str,
-    justification: str,
-) -> PreparedIdentityConfirmation:
-    actor, text = decided_by.strip(), justification.strip()
-    if not actor or not text:
-        raise ValueError("Completează autorul și justificarea deciziei.")
-
-    pairs = tuple(selected)
-    staged = snapshot_session_context(context)
-    check = verify_identity_selection(
-        result,
-        pairs,
-        context=staged,
-        population=population,
-        ontology_source=ontology_source,
-        cache=cache,
-    )
-    if check.status != "compatible":
-        return PreparedIdentityConfirmation(result, check)
-
-    generation = result.generation
-    proposals = {
-        (URIRef(appearance.occurrence_iri), URIRef(candidate.reference_occurrence_iri)):
-            candidate
-        for appearance in generation.proposals.appearances
-        for candidate in appearance.candidates
-    }
-
-    def justification_for(left: URIRef, right: URIRef) -> str:
-        return json.dumps({
-            "method": "identity-proposal-review-v1",
-            "text": text,
-            "payload_sha256": generation.request.payload_sha256,
-            "model": generation.model,
-            "evidence_iris": proposals[left, right].evidence_iris,
-        }, ensure_ascii=False)
-
-    additions, decision_iris = _stage_identity_pairs(
-        staged, pairs, actor, justification_for,
-    )
-    return PreparedIdentityConfirmation(result, check, additions, decision_iris)
-
-
-def apply_identity_confirmation(
-    prepared: PreparedIdentityConfirmation,
-    *,
-    context: SessionContext,
-    population: PopulationState,
-    ontology_source: OntologySource,
-) -> tuple[URIRef, ...]:
-    if prepared.check.status != "compatible":
-        raise ValueError("Înregistrarea necesită o selecție compatibilă.")
-
-    request = prepared.result.generation.request
-    validate_identity_proposal_snapshot(request, context)
-    if (
-        request.ontology_source_sha256 != ontology_source.source_sha256
-        or request.ontology_closure_sha256 != ontology_source.closure_sha256
-    ):
-        raise ValueError("Ontologia s-a schimbat după verificare.")
-
-    fingerprints = _revision_fingerprints(context, population, ontology_source)
-    if fingerprints != prepared.result.graph_fingerprints:
-        raise ValueError("Grafurile populate s-au schimbat după verificare.")
-
-    _apply_identity_additions(context, prepared.additions)
-    return prepared.decision_iris
 
 
 def prepare_clip_match_confirmation(

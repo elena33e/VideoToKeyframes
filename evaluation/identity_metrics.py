@@ -168,6 +168,7 @@ def pair_scores(
         errors=tuple(errors),
     )
 
+
 def group_scores(
     appearances: tuple[AlignedAppearance, ...],
     groups: tuple[MatchGroup, ...],
@@ -246,6 +247,7 @@ def group_scores(
         uniform_precision=uniform_precision,
         mixed_groups=tuple(mixed_groups),
     )
+
 
 def same_group(groups: tuple[MatchGroup, ...]) -> PairPredicate:
     group_of = {}
