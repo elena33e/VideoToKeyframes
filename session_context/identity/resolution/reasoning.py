@@ -1,8 +1,7 @@
-"""Verificarea logică a propunerilor de identitate dintr-o sesiune."""
+"""Propunerea și verificarea logică a grupurilor de apariții dintr-un clip."""
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
 from collections import defaultdict
 
 from ontology.loader import graph_sha256
@@ -13,7 +12,6 @@ from ontology_population.state import PopulationState
 from reasoning.cache import ReasoningCache
 from reasoning.identity import (
     IdentityGraphCheck,
-    IndividualPair,
     combine_identity_graphs,
     verify_identity_baseline,
     verify_identity_pairs,
@@ -21,28 +19,10 @@ from reasoning.identity import (
 from session_context.graph import OBS
 from session_context.models import SessionContext
 
-from ..llm.context import IdentityProposalContext
 from ..graph import object_for_occurrence
-from ..llm.service import IdentityProposalResult, validate_identity_proposal_snapshot
 from ..abox import prepare_clip_abox
 from ..clip_matching.grouping import MatchGroup, build_match_groups
 from ..clip_matching.scoring import iter_clip_scores
-
-@dataclass(frozen=True)
-class IdentityCandidateCheck:
-    occurrences: tuple[URIRef, URIRef]
-    individuals: IndividualPair | None
-    missing_bindings: tuple[URIRef, ...]
-    check: IdentityGraphCheck | None
-
-
-@dataclass(frozen=True)
-class IdentityReasoningResult:
-    generation: IdentityProposalResult
-    engine: str
-    graph_fingerprints: Mapping[str, str]
-    baseline: IdentityGraphCheck
-    candidates: tuple[IdentityCandidateCheck, ...]
 
 
 def _include_existing_decisions(
@@ -78,129 +58,6 @@ def _include_existing_decisions(
         if first is not None and second is not None:
             baseline.add((first, OWL.differentFrom, second))
 
-
-def _prepare_baseline(
-    request: IdentityProposalContext,
-    context: SessionContext,
-    population: PopulationState,
-    ontology_source: OntologySource,
-) -> tuple[Graph, dict[URIRef, URIRef], dict[str, str]]:
-    validate_identity_proposal_snapshot(request, context)
-    if (
-        request.ontology_source_sha256 != ontology_source.source_sha256
-        or request.ontology_closure_sha256 != ontology_source.closure_sha256
-    ):
-        raise ValueError("Ontologia s-a schimbat dupa generarea propunerilor.")
-
-    abox = prepare_clip_abox(
-        context, population, ontology_source, use_revisions=True,
-    )
-    request_frames = set(request.frame_ids)
-    request_fingerprints = {
-        analysis_id: fingerprint
-        for analysis_id, fingerprint in abox.graph_fingerprints.items()
-        if abox.frame_ids_by_analysis[analysis_id] in request_frames
-    }
-    if request_fingerprints != request.graph_fingerprints:
-        raise ValueError("Grafurile cererii s-au schimbat dupa generarea propunerilor.")
-
-    _include_existing_decisions(abox.graph, context, abox.bindings)
-    return abox.graph, abox.bindings, abox.graph_fingerprints
-
-
-def verify_identity_proposals(
-    generation: IdentityProposalResult,
-    *,
-    context: SessionContext,
-    population: PopulationState,
-    ontology_source: OntologySource,
-    cache: ReasoningCache,
-    engine: str = "hermit",
-) -> IdentityReasoningResult:
-    """Verifică baza o dată și fiecare ipoteză pe o copie separată."""
-    baseline, bindings, fingerprints = _prepare_baseline(
-        generation.request, context, population, ontology_source,
-    )
-    baseline_check = verify_identity_baseline(
-        ontology_source, baseline, cache=cache, engine=engine,
-    )
-
-    candidates = []
-    for appearance in generation.proposals.appearances:
-        target = URIRef(appearance.occurrence_iri)
-        for candidate in appearance.candidates:
-            reference = URIRef(candidate.reference_occurrence_iri)
-            pair = (target, reference)
-            missing = tuple(node for node in pair if node not in bindings)
-            individuals = None if missing else (bindings[target], bindings[reference])
-            check = (
-                verify_identity_pairs(
-                    ontology_source,
-                    baseline,
-                    (individuals,),
-                    cache=cache,
-                    engine=engine,
-                )
-                if individuals is not None and baseline_check.status == "consistent"
-                else None
-            )
-            candidates.append(IdentityCandidateCheck(pair, individuals, missing, check))
-
-    return IdentityReasoningResult(
-        generation=generation,
-        engine=engine,
-        graph_fingerprints=MappingProxyType(fingerprints),
-        baseline=baseline_check,
-        candidates=tuple(candidates),
-    )
-
-
-def verify_identity_selection(
-    result: IdentityReasoningResult,
-    selected: Collection[tuple[str | URIRef, str | URIRef]],
-    *,
-    context: SessionContext,
-    population: PopulationState,
-    ontology_source: OntologySource,
-    cache: ReasoningCache,
-) -> IdentityGraphCheck:
-    """Verifică împreună propunerile selectate înainte de înregistrare."""
-    pairs = tuple((URIRef(left), URIRef(right)) for left, right in selected)
-    if not pairs or len(set(pairs)) != len(pairs):
-        raise ValueError("Selectează cel puțin o ipoteză, fără duplicate.")
-
-    compatible = {
-        candidate.occurrences: candidate.individuals
-        for candidate in result.candidates
-        if candidate.individuals is not None
-        and candidate.check is not None
-        and candidate.check.status == "compatible"
-    }
-    if not set(pairs).issubset(compatible):
-        raise ValueError("Selecția trebuie să conțină ipoteze verificate ca fiind compatibile.")
-
-    baseline, bindings, fingerprints = _prepare_baseline(
-        result.generation.request, context, population, ontology_source,
-    )
-    if fingerprints != result.graph_fingerprints or any(
-        (bindings.get(left), bindings.get(right)) != compatible[left, right]
-        for left, right in pairs
-    ):
-        raise ValueError("Graful comun s-a schimbat. Verifică din nou propunerile.")
-
-    baseline_check = verify_identity_baseline(
-        ontology_source, baseline, cache=cache, engine=result.engine,
-    )
-    if baseline_check.status != "consistent":
-        return baseline_check
-
-    return verify_identity_pairs(
-        ontology_source,
-        baseline,
-        (compatible[pair] for pair in pairs),
-        cache=cache,
-        engine=result.engine,
-    )
 
 @dataclass(frozen=True)
 class ClipMatchSnapshot:

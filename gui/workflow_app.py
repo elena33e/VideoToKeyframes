@@ -77,8 +77,6 @@ from ontology_population.state import (
     prepare_population_state,
 )
 from session_context.identity.resolution.confirmation import (
-    PreparedIdentityConfirmation,
-    apply_identity_confirmation,
     apply_clip_match_confirmation,
     PreparedClipMatchConfirmation
 
@@ -2478,14 +2476,6 @@ class WorkflowGUI:
 
         return decisions
 
-    def _receive_identity_confirmation(
-            self,
-            prepared: PreparedIdentityConfirmation,
-    ) -> tuple[URIRef, ...]:
-        return self._record_identity_decisions(
-            apply_identity_confirmation, prepared,
-        )
-
     def _receive_clip_match_confirmation(
             self,
             prepared: PreparedClipMatchConfirmation,
@@ -2575,7 +2565,6 @@ class WorkflowGUI:
             reasoning_cache=self.reasoning_cache,
             engine=self.ontology_engine_var.get(),
             get_population_state=lambda: self.population_state,
-            on_identity_confirmation=self._receive_identity_confirmation,
             on_clip_match_confirmation=self._receive_clip_match_confirmation,
         )
 

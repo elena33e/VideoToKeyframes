@@ -44,7 +44,6 @@ from reasoning.cache import ReasoningCache
 from session_context.identity.resolution.reasoning import (
     ClipMatchProposals,
     propose_clip_match_groups,
-    verify_identity_selection,
     verify_selected_match_groups,
 )
 from session_context.graph import snapshot_session_context
@@ -53,19 +52,9 @@ from collections.abc import Callable
 from copy import deepcopy
 from tkinter.scrolledtext import ScrolledText
 from ontology_population.state import PopulationState
-from reasoning.service import ENGINES, reasoning_state
-from workflow.identity import analyze_frame_identity
-from gui.ontology.identity_result import (
-    CHECK_LABELS,
-    format_identity_result,
-    identity_candidate_rows,
-)
-from session_context.identity.resolution.reasoning import (
-    ClipMatchProposals,
-    propose_clip_match_groups,
-    verify_identity_selection,
-)
+from reasoning.service import ENGINES
 from gui.ontology.clip_match_result import (
+    CHECK_LABELS,
     clip_group_rows,
     format_clip_check,
     format_clip_group,
@@ -73,9 +62,7 @@ from gui.ontology.clip_match_result import (
 from rdflib import URIRef
 from session_context.identity.resolution.confirmation import (
     PreparedClipMatchConfirmation,
-    PreparedIdentityConfirmation,
     prepare_clip_match_confirmation,
-    prepare_identity_confirmation,
 )
 
 CLIP_MINIMUM_SCORE = 0.70
@@ -219,9 +206,6 @@ class OntologyWindow(ttk.Frame):
                                       SessionContext,
                                   ] | None = None,
             get_population_state: Callable[[], PopulationState | None] | None = None,
-            on_identity_confirmation: Callable[
-                                          [PreparedIdentityConfirmation], tuple[URIRef, ...]
-                                      ] | None = None,
             on_clip_match_confirmation: Callable[
                                             [PreparedClipMatchConfirmation], tuple[URIRef, ...]
                                         ] | None = None,
@@ -248,9 +232,7 @@ class OntologyWindow(ttk.Frame):
         self.get_session_context = get_session_context
         self.on_population_report = on_population_report
         self.get_population_state = get_population_state
-        self.on_identity_confirmation = on_identity_confirmation
         self.on_clip_match_confirmation = on_clip_match_confirmation
-        self.identity_result = None
         self.generating = False
         self.checking_ontology = False
         self.ontology_selection = None
@@ -276,50 +258,6 @@ class OntologyWindow(ttk.Frame):
             self.ontology_tab,
             text="Verificare ontologie",
         )
-        self.identity_tab = ttk.Frame(self.tabs, padding=8)
-        self.tabs.add(
-            self.identity_tab,
-            text="Identitate între cadre",
-            state="disabled",
-        )
-        self.identity_candidates = ttk.Treeview(
-            self.identity_tab,
-            columns=("target", "reference"),
-            show="headings",
-            selectmode="extended",
-            height=5,
-        )
-        self.identity_candidates.heading("target", text="Apariție analizată")
-        self.identity_candidates.heading("reference", text="Candidat de referință")
-        self.identity_candidates.pack(fill="x", pady=(0, 6))
-        self.identity_candidates.bind(
-            "<<TreeviewSelect>>", self._identity_selection_changed,
-        )
-
-        actions = ttk.Frame(self.identity_tab)
-        actions.pack(fill="x", pady=(0, 8))
-
-        self.check_identity_selection_button = ttk.Button(
-            actions,
-            text="Verifică selecția",
-            command=self._verify_selected_identities,
-            state="disabled",
-        )
-        self.check_identity_selection_button.pack(side="left")
-
-        self.confirm_identity_selection_button = ttk.Button(
-            actions,
-            text="Confirmă selecția",
-            command=lambda: self._verify_selected_identities(confirm=True),
-            state="disabled",
-        )
-        self.confirm_identity_selection_button.pack(side="right")
-        self.identity_text = ScrolledText(
-            self.identity_tab,
-            wrap="word",
-            state="disabled",
-        )
-        self.identity_text.pack(fill="both", expand=True)
 
         self.clip_tab = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(
@@ -383,7 +321,6 @@ class OntologyWindow(ttk.Frame):
             state="disabled",
         )
         self.tabs.insert("end", self.clip_tab)
-        self.tabs.hide(self.identity_tab)
 
         if session_data is None:
             self._file_field(
@@ -834,7 +771,6 @@ class OntologyWindow(ttk.Frame):
             batch_size,
             context_snapshot,
         )
-        self.identity_result = None
         self._clear_clip_groups()
         self.received = 0
         self.received_groups = 0
@@ -846,7 +782,6 @@ class OntologyWindow(ttk.Frame):
             target=self._generate, args=args,
             kwargs={
                 "engine": engine,
-                "analyze_identity": False,
             },
         ).start()
         self.poll_id = self.after(80, self._poll)
@@ -861,7 +796,6 @@ class OntologyWindow(ttk.Frame):
             context: SessionContext | None = None,
             *,
             engine: str = "hermit",
-            analyze_identity: bool = False
     ) -> None:
         try:
             session = (
@@ -947,12 +881,7 @@ class OntologyWindow(ttk.Frame):
         except Exception as exc:
             self.events.put(("error", str(exc)))
         else:
-            identity_inputs = (
-                (ontology_source, client, provider, model, engine)
-                if analyze_identity
-                else None
-            )
-            self.events.put(("done", identity_inputs))
+            self.events.put(("done", None))
 
     def _record_report(
             self,
@@ -984,157 +913,6 @@ class OntologyWindow(ttk.Frame):
             f"{len(self.context_errors)} grupuri. "
             f"Ultima problemă: {self.context_errors[-1]}"
         )
-
-    def _start_identity_analysis(self, ontology_source, client, provider, model, engine):
-        review = self.review
-        context = self.session_context
-
-        if (
-                self.stop.is_set()
-                or self.context_errors
-                or self.get_population_state is None
-                or context is None
-                or review is None
-                or len(review.frames) != 2
-        ):
-            return False
-
-        population = self.get_population_state()
-        if population is None:
-            return False
-
-        for frame in review.frames:
-            revision = review.revisions[frame.analysis_id]
-            if reasoning_state(
-                    frame.reasoning,
-                    revision.graph,
-                    source=ontology_source,
-                    candidate_sha256=revision.sha256,
-            ) != "consistent":
-                return False
-
-        compared_ids = {frame.frame_id for frame in review.frames}
-        reference_id, target_id = (
-            frame_id for frame_id in context.frame_iris
-            if frame_id in compared_ids
-        )
-        snapshot = snapshot_session_context(context)
-        review.finish_automatic_checks()
-        self.status.set("Se generează și se verifică propunerile de identitate.")
-
-        def run():
-            try:
-                result = analyze_frame_identity(
-                    context=snapshot,
-                    population=population,
-                    ontology_source=ontology_source,
-                    reference_frame_id=reference_id,
-                    target_frame_id=target_id,
-                    client=client,
-                    provider=provider,
-                    requested_model=model,
-                    cache=self.reasoning_cache,
-                    max_characters=100_000,
-                    engine=engine,
-                )
-            except Exception as exc:
-                self.events.put(("identity_error", str(exc)))
-            else:
-                self.events.put(("identity_done", result))
-
-        Thread(target=run, daemon=True).start()
-        return True
-
-    def _identity_selection_changed(self, _event=None) -> None:
-        if not self.busy and self.identity_result is not None:
-            self.status.set("Verifică împreună ipotezele selectate.")
-
-    def _verify_selected_identities(self, *, confirm: bool = False) -> None:
-        if (
-                self.busy
-                or self.identity_result is None
-                or self.review is None
-                or self.get_population_state is None
-        ) or (confirm and self.on_identity_confirmation is None):
-            return
-
-        result = self.identity_result
-        selection = self.identity_candidates.selection()
-        if not selection:
-            self.status.set("Alege cel puțin o ipoteză din listă.")
-            return
-
-        pairs = tuple(result.candidates[int(row)].occurrences for row in selection)
-        actor = justification = ""
-        if confirm:
-            actor = simpledialog.askstring(
-                "Confirmă selecția", "Autorul deciziilor", parent=self,
-            )
-            if actor is None:
-                return
-
-            justification = simpledialog.askstring(
-                "Confirmă selecția",
-                f"Justificarea pentru cele {len(pairs)} ipoteze selectate",
-                parent=self,
-            )
-            if justification is None:
-                return
-
-            if not actor.strip() or not justification.strip():
-                self.status.set("Completează autorul și justificarea deciziei.")
-                return
-        try:
-            context = (
-                self.get_session_context()
-                if self.get_session_context is not None
-                else self.session_context
-            )
-            population = self.get_population_state()
-            if context is None or population is None:
-                raise ValueError("Contextul sau grafurile populate nu mai sunt disponibile.")
-            snapshot = snapshot_session_context(context)
-        except Exception as exc:
-            self.status.set(str(exc))
-            return
-
-        ontology_source = self.review.ontology_source
-        self.stop.clear()
-        self.generating = True
-        self._refresh_action_buttons()
-        self.tabs.tab(self.review_tab, state="disabled")
-        self.check_identity_selection_button.configure(state="disabled")
-        self.confirm_identity_selection_button.configure(state="disabled")
-        self.identity_candidates.configure(selectmode="none")
-        self.status.set("Se verifică împreună ipotezele selectate.")
-
-        def run():
-            inputs = {
-                "context": snapshot,
-                "population": population,
-                "ontology_source": ontology_source,
-                "cache": self.reasoning_cache,
-            }
-            try:
-                if confirm:
-                    prepared = prepare_identity_confirmation(
-                        result,
-                        pairs,
-                        decided_by=actor,
-                        justification=justification,
-                        **inputs,
-                    )
-                    event = ("identity_confirmation_ready", prepared)
-                else:
-                    check = verify_identity_selection(result, pairs, **inputs)
-                    event = ("identity_selection_done", check)
-            except Exception as exc:
-                event = ("identity_selection_error", str(exc))
-
-            self.events.put(event)
-
-        Thread(target=run, daemon=True).start()
-        self.poll_id = self.after(80, self._poll)
 
     def _clear_clip_groups(self) -> None:
         self.clip_proposals = None
@@ -1392,26 +1170,6 @@ class OntologyWindow(ttk.Frame):
         )
 
 
-    def _finish_identity_confirmation(self, prepared: PreparedIdentityConfirmation) -> str:
-        if prepared.check.status != "compatible":
-            return f"Confirmare blocată · {CHECK_LABELS[prepared.check.status]}."
-
-        try:
-            if self.on_identity_confirmation is None:
-                raise ValueError("Contextul activ nu este disponibil.")
-            decisions = self.on_identity_confirmation(prepared)
-        except Exception as exc:
-            return f"Deciziile nu au fost înregistrate. {exc}"
-
-        if not decisions:
-            return "Asocierile selectate erau deja înregistrate."
-
-        self.identity_result = None
-        self.identity_candidates.configure(selectmode="none")
-        self.check_identity_selection_button.configure(state="disabled")
-        self.confirm_identity_selection_button.configure(state="disabled")
-        return f"Decizii înregistrate în contextul sesiunii · {len(decisions)}."
-
     def _poll(self) -> None:
         self.poll_id = None
 
@@ -1463,32 +1221,6 @@ class OntologyWindow(ttk.Frame):
                 self._show_clip_check(payload)
             else:
                 message = self._finish_clip_confirmation(payload)
-
-            self.status.set(message)
-            return
-
-        if kind in {
-            "identity_selection_done",
-            "identity_selection_error",
-            "identity_confirmation_ready",
-        }:
-            self.generating = False
-            self.tabs.tab(self.review_tab, state="normal")
-            self.identity_candidates.configure(selectmode="extended")
-            self.check_identity_selection_button.configure(state="normal")
-            self.confirm_identity_selection_button.configure(
-                state="normal" if self.on_identity_confirmation is not None else "disabled"
-            )
-            self._refresh_action_buttons()
-
-            if self.stop.is_set():
-                message = "Verificarea selecției a fost oprită."
-            elif kind == "identity_selection_error":
-                message = f"Selecția nu a putut fi verificată. {payload}"
-            elif kind == "identity_selection_done":
-                message = f"Selecție verificată · {CHECK_LABELS[payload.status]}."
-            else:
-                message = self._finish_identity_confirmation(payload)
 
             self.status.set(message)
             return
@@ -1555,14 +1287,7 @@ class OntologyWindow(ttk.Frame):
                 self.review.accept_automatic_result(*payload)
 
 
-        elif kind in {"done", "error", "identity_done", "identity_error"}:
-
-            if kind == "done" and payload is not None:
-
-                if self._start_identity_analysis(*payload):
-                    self.poll_id = self.after(80, self._poll)
-
-                    return
+        elif kind in {"done", "error"}:
 
             self.generating = False
 
@@ -1571,52 +1296,7 @@ class OntologyWindow(ttk.Frame):
 
             self._refresh_action_buttons()
 
-            if kind.startswith("identity_") and self.stop.is_set():
-
-                message = "Analiza de identitate a fost oprită."
-
-            elif kind == "identity_done":
-
-                self.identity_result = payload
-                for row in self.identity_candidates.get_children():
-                    self.identity_candidates.delete(row)
-
-                for row, values in identity_candidate_rows(payload):
-                    self.identity_candidates.insert("", "end", iid=row, values=values)
-
-                self.check_identity_selection_button.configure(
-                    state="normal" if self.identity_candidates.get_children() else "disabled"
-                )
-                self.confirm_identity_selection_button.configure(
-                    state=(
-                        "normal"
-                        if self.on_identity_confirmation is not None
-                        and self.identity_candidates.get_children()
-                        else "disabled"
-                    )
-                )
-                self.identity_text.configure(state="normal")
-                self.identity_text.delete("1.0", "end")
-                self.identity_text.insert("1.0", format_identity_result(payload))
-                self.identity_text.configure(state="disabled")
-                self.identity_text.yview_moveto(0.0)
-
-                self.tabs.tab(self.identity_tab, state="normal")
-                self.tabs.select(self.identity_tab)
-
-                message = (
-
-                    f"Propuneri de identitate: {len(payload.candidates)}. "
-
-                    f"Graful comun: {payload.baseline.status}."
-
-                )
-
-            elif kind == "identity_error":
-
-                message = f"Analiza de identitate a eșuat. {payload}"
-
-            elif kind == "error":
+            if kind == "error":
 
                 message = f"Generare oprită după {self.received} grafuri. {payload}"
 

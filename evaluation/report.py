@@ -176,6 +176,7 @@ def _appearance_dict(appearance: AlignedAppearance) -> dict:
         "ambiguous": appearance.ambiguous,
     }
 
+
 def group_section(evaluation: GroupEvaluation) -> dict:
     mixed = []
     for members in evaluation.mixed_groups:
@@ -194,6 +195,7 @@ def group_section(evaluation: GroupEvaluation) -> dict:
         "uniform_precision": evaluation.uniform_precision,
         "mixed_groups": mixed,
     }
+
 
 def identity_section(
     evaluations: dict[str, PairEvaluation],
@@ -499,6 +501,7 @@ def _frame_block(frame: dict) -> str:
     parts.append("</table></div></div>")
     return "\n".join(parts)
 
+
 GROUPS_HEADER = (
     "<tr><th>Variantă</th><th>Entități</th><th>Grupuri</th>"
     "<th>Recunoscute</th><th>Uniforme</th><th>Precizie recunoscute</th>"
@@ -534,6 +537,7 @@ def _mixed_groups(result: dict) -> str:
         parts.append("<li>" + " | ".join(cells) + "</li>")
     parts.append("</ul>")
     return "\n".join(parts)
+
 
 def _identity_errors(result: dict) -> str:
     parts = []

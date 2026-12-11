@@ -9,10 +9,12 @@ from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
 from evaluation.population_load import (
     OBS,
+    _label_of,
     frame_ids_by_image,
     population_records,
     predicted_entities,
     predicted_individuals,
+
 )
 from ontology_population.population_graphs import (
     population_node_iri,
@@ -137,10 +139,6 @@ class PopulationLoadTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             population_records(self.context)
 
-
-
-
-
     def test_individuals_include_unbound_events_and_their_values(self):
         graph_iri = self.frame.graph.identifier
         event = URIRef(str(graph_iri) + ":instance:scufundare-01")
@@ -165,6 +163,15 @@ class PopulationLoadTest(unittest.TestCase):
         self.assertIsNotNone(by_iri[self.individual].occurrence_iri)
         self.assertEqual(by_iri[self.individual].values, (ontology_value,))
         self.assertNotIn(ontology_value, by_iri)
+
+    def test_label_uses_rdfs_label_or_falls_back_to_local_name(self):
+        graph = Graph()
+        individual = URIRef("https://example.test/o#Ou_02")
+
+        self.assertEqual(_label_of(graph, individual), "Ou_02")
+
+        graph.add((individual, RDFS.label, Literal("Oul A")))
+        self.assertEqual(_label_of(graph, individual), "Oul A")
 
 
 def observations_with(pairs):

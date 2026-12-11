@@ -10,6 +10,14 @@ from session_context.identity.resolution.reasoning import ClipMatchProposals
 from session_context.models import SessionContext
 from reasoning.identity import IdentityGraphCheck
 
+CHECK_LABELS = {
+    "consistent": "Consistent",
+    "baseline_inconsistent": "Graful comun este inconsistent",
+    "compatible": "Compatibilă logic",
+    "incompatible": "Incompatibilă logic",
+    "error": "Eroare tehnică la verificare",
+}
+
 def local_name(term: Node) -> str:
     text = str(term)
     text = text.rsplit("#", 1)[-1]

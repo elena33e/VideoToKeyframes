@@ -158,6 +158,14 @@ def _classes_of(graph: Graph, individual: URIRef) -> tuple[URIRef, ...]:
     return tuple(classes)
 
 
+def _label_of(graph: Graph, individual: URIRef) -> str:
+    """rdfs:label al individului, altfel numele lui local."""
+    label_value = graph.value(individual, RDFS.label)
+    if label_value is None:
+        return local_name(individual)
+    return str(label_value)
+
+
 def predicted_individuals(
     context: SessionContext,
     record: FramePopulation,
@@ -194,11 +202,7 @@ def predicted_individuals(
             if is_ontology_individual(value):
                 values.add(value)
 
-        label_value = graph.value(individual, RDFS.label)
-        if label_value is None:
-            label = local_name(individual)
-        else:
-            label = str(label_value)
+        label = _label_of(graph, individual)
 
         individuals.append(
             PredictedEntity(
@@ -230,13 +234,9 @@ def predicted_entities(
         if individual is None or individual not in used:
             continue
 
-        classes = list(_classes_of(graph, individual))
+        classes = _classes_of(graph, individual)
 
-        label_value = graph.value(individual, RDFS.label)
-        if label_value is None:
-            label = local_name(individual)
-        else:
-            label = str(label_value)
+        label = _label_of(graph, individual)
 
         entities.append(
             PredictedEntity(
@@ -244,7 +244,7 @@ def predicted_entities(
                 occurrence_iri=occurrence,
                 individual_iri=individual,
                 label=label,
-                classes=tuple(classes),
+                classes=classes,
             )
         )
 
