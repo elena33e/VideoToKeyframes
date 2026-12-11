@@ -162,5 +162,15 @@ class FrameGoldTest(unittest.TestCase):
         self.assertEqual(gold.objects[1].values, ())
 
 
+    def test_question_mark_marks_unknown_values(self):
+        gold = self.read(
+            "frame;class;object_id;note;frame_id;image_path;valori\n"
+            "a.jpeg;Ou;ou1;;image_a;;?\n"
+        )
+
+        self.assertTrue(gold.objects[0].values_unknown)
+        self.assertEqual(gold.objects[0].values, ())
+
+
 if __name__ == "__main__":
     unittest.main()

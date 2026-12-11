@@ -211,5 +211,27 @@ class PopulationMetricsTest(unittest.TestCase):
         self.assertEqual(evaluation.values.false_negatives, 1)
 
 
+    def test_unknown_values_are_not_scored(self):
+        motif = GoldObject(
+            frame_id="f1", frame="f1.jpeg", class_name="Motiv",
+            class_iri=EX + "Motiv", object_id="m", optional=False, line=0,
+            values=(), values_unknown=True,
+        )
+        predicted = PredictedEntity(
+            frame_id="f1",
+            occurrence_iri=None,
+            individual_iri=URIRef("urn:ind:m"),
+            label="m",
+            classes=(URIRef(EX + "Motiv"),),
+            values=(URIRef(EX + "calea_vietii"),),
+        )
+        sheet = FrameGold(annotated_frame_ids=("f1",), objects=(motif,))
+
+        evaluation = evaluate_population(sheet, {"f1": (predicted,)}, same_class)
+
+        self.assertEqual(evaluation.values.false_positives, 0)
+        self.assertEqual(evaluation.values.true_positives, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

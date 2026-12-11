@@ -53,6 +53,20 @@ class PairEvaluation:
     errors: tuple[PairError, ...]
 
 
+@dataclass(frozen=True)
+class GroupEvaluation:
+    """Vederile pe grupuri din Castano et al. 2009, §7.3."""
+
+    appearances: int
+    entities: int
+    groups: int
+    recognized: int
+    uniform: int
+    recognized_scores: Scores
+    uniform_precision: float | None
+    mixed_groups: tuple[tuple[AlignedAppearance, ...], ...]
+
+
 PairPredicate = Callable[[AlignedAppearance, AlignedAppearance], bool]
 
 
@@ -154,6 +168,84 @@ def pair_scores(
         errors=tuple(errors),
     )
 
+def group_scores(
+    appearances: tuple[AlignedAppearance, ...],
+    groups: tuple[MatchGroup, ...],
+) -> GroupEvaluation:
+    """Evaluarea pe grupuri, ca în Castano et al. 2009, §7.3.
+
+    Entitate = mulțimea aparițiilor cu același object_id; contează doar
+    entitățile cu cel puțin două apariții. Grupul prezis e restrâns la
+    aparițiile primite și contează doar cu cel puțin două membri.
+
+    - recunoscut: grupul coincide exact cu o entitate;
+    - uniform: toți membrii au același object_id (grupul poate fi parțial).
+    """
+    by_occurrence = {}
+    members_of_object = {}
+
+    for appearance in appearances:
+        by_occurrence[appearance.occurrence_iri] = appearance
+        if appearance.object_id not in members_of_object:
+            members_of_object[appearance.object_id] = set()
+        members_of_object[appearance.object_id].add(appearance.occurrence_iri)
+
+    entity_sets = set()
+    for object_id in members_of_object:
+        members = members_of_object[object_id]
+        if len(members) >= 2:
+            entity_sets.add(frozenset(members))
+
+    predicted_sets = []
+    for group in groups:
+        kept = []
+        for member in group.members:
+            if member.occurrence_iri in by_occurrence:
+                kept.append(member.occurrence_iri)
+        if len(kept) >= 2:
+            predicted_sets.append(frozenset(kept))
+
+    recognized = 0
+    uniform = 0
+    mixed_groups = []
+
+    for predicted in predicted_sets:
+        if predicted in entity_sets:
+            recognized = recognized + 1
+
+        members = []
+        object_ids = set()
+        for appearance in appearances:
+            if appearance.occurrence_iri in predicted:
+                members.append(appearance)
+                object_ids.add(appearance.object_id)
+
+        if len(object_ids) == 1:
+            uniform = uniform + 1
+        else:
+            mixed_groups.append(tuple(members))
+
+    entities = len(entity_sets)
+    group_count = len(predicted_sets)
+
+    uniform_precision = None
+    if group_count > 0:
+        uniform_precision = uniform / group_count
+
+    return GroupEvaluation(
+        appearances=len(appearances),
+        entities=entities,
+        groups=group_count,
+        recognized=recognized,
+        uniform=uniform,
+        recognized_scores=scores_from_counts(
+            recognized,
+            group_count - recognized,
+            entities - recognized,
+        ),
+        uniform_precision=uniform_precision,
+        mixed_groups=tuple(mixed_groups),
+    )
 
 def same_group(groups: tuple[MatchGroup, ...]) -> PairPredicate:
     group_of = {}

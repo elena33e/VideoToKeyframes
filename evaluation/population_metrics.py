@@ -326,6 +326,7 @@ def value_scores(frames: tuple[FrameResult, ...]) -> Scores:
     Se compară numele locale din foaie cu cele legate de individul prezis.
     Valorile obiectelor ratate nu intră aici: metrica e condiționată de
     găsirea obiectului, ca la clasificarea predicatelor în grafurile de scenă.
+    Obiectele cu valori necunoscute („?” în foaie) sunt sărite.
     """
     true_positives = 0
     false_positives = 0
@@ -333,6 +334,8 @@ def value_scores(frames: tuple[FrameResult, ...]) -> Scores:
 
     for frame in frames:
         for gold, entity in frame.matched:
+            if gold.values_unknown:
+                continue
             expected = set(gold.values)
             found = set()
             for value in entity.values:

@@ -4,7 +4,11 @@ import html
 from pathlib import Path, PureWindowsPath
 
 from .frame_gold import FrameGold, GoldObject
-from .identity_metrics import AlignedAppearance, PairEvaluation
+from .identity_metrics import (
+    AlignedAppearance,
+    GroupEvaluation,
+    PairEvaluation,
+)
 from .population_load import PredictedEntity
 from .population_metrics import HierarchicalScores, PopulationEvaluation, Scores
 
@@ -21,6 +25,10 @@ IDENTITY_VARIANTS = (
     ("matcher_unambiguous", "Matcher · doar alinieri neambigue"),
     ("same_class_all", "Bază: aceeași clasă · toate"),
     ("same_class_unambiguous", "Bază: aceeași clasă · neambigue"),
+)
+GROUP_VARIANTS = (
+    ("groups_all", "Grupuri · toate aparițiile aliniate"),
+    ("groups_unambiguous", "Grupuri · doar alinieri neambigue"),
 )
 
 MAX_PAIR_ERRORS = 300
@@ -172,12 +180,31 @@ def _appearance_dict(appearance: AlignedAppearance) -> dict:
         "ambiguous": appearance.ambiguous,
     }
 
+def group_section(evaluation: GroupEvaluation) -> dict:
+    mixed = []
+    for members in evaluation.mixed_groups:
+        described = []
+        for member in members:
+            described.append(_appearance_dict(member))
+        mixed.append(described)
+
+    return {
+        "appearances": evaluation.appearances,
+        "entities": evaluation.entities,
+        "groups": evaluation.groups,
+        "recognized": evaluation.recognized,
+        "uniform": evaluation.uniform,
+        "recognized_scores": scores_dict(evaluation.recognized_scores),
+        "uniform_precision": evaluation.uniform_precision,
+        "mixed_groups": mixed,
+    }
 
 def identity_section(
     evaluations: dict[str, PairEvaluation],
     aligned: tuple[AlignedAppearance, ...],
     group_count: int,
     settings: dict,
+    group_views: dict[str, GroupEvaluation] | None = None,
 ) -> dict:
     ambiguous = 0
     for appearance in aligned:
@@ -201,12 +228,18 @@ def identity_section(
             "errors": errors,
         }
 
+    groups = {}
+    if group_views is not None:
+        for name in group_views:
+            groups[name] = group_section(group_views[name])
+
     return {
         "aligned_appearances": len(aligned),
         "ambiguous_appearances": ambiguous,
         "matcher_groups": group_count,
         "settings": settings,
         "results": results,
+        "groups": groups,
     }
 
 
@@ -244,7 +277,11 @@ def build_report(
             "identity": (
                 "Perechi de apariții din cadre diferite, aliniate cu foaia "
                 "pe graful revizuit, cu regula de clasă înrudită. Același "
-                "object_id înseamnă același obiect."
+                                "object_id înseamnă același obiect. Vederea pe grupuri "
+                "(Castano et al. 2009, §7.3): entitate = aparițiile cu "
+                "același object_id, doar cu cel puțin două apariții; grup "
+                "recunoscut = coincide exact cu o entitate; grup uniform = "
+                "toți membrii au același object_id."
             ),
         },
         "frames_annotated": len(gold.annotated_frame_ids),
@@ -466,6 +503,41 @@ def _frame_block(frame: dict) -> str:
     parts.append("</table></div></div>")
     return "\n".join(parts)
 
+GROUPS_HEADER = (
+    "<tr><th>Variantă</th><th>Entități</th><th>Grupuri</th>"
+    "<th>Recunoscute</th><th>Uniforme</th><th>Precizie recunoscute</th>"
+    "<th>Recall recunoscute</th><th>F1</th>"
+    "<th>Precizie uniformitate</th></tr>"
+)
+
+
+def _groups_row(label: str, result: dict) -> str:
+    scores = result["recognized_scores"]
+    return (
+        "<tr><td>" + _escape(label) + "</td>"
+        + "<td class='num'>" + _escape(result["entities"]) + "</td>"
+        + "<td class='num'>" + _escape(result["groups"]) + "</td>"
+        + "<td class='num'>" + _escape(result["recognized"]) + "</td>"
+        + "<td class='num'>" + _escape(result["uniform"]) + "</td>"
+        + "<td class='num'>" + _number(scores["precision"]) + "</td>"
+        + "<td class='num'>" + _number(scores["recall"]) + "</td>"
+        + "<td class='num'>" + _number(scores["f1"]) + "</td>"
+        + "<td class='num'>" + _number(result["uniform_precision"]) + "</td></tr>"
+    )
+
+
+def _mixed_groups(result: dict) -> str:
+    parts = ["<ul>"]
+    for members in result["mixed_groups"]:
+        cells = []
+        for member in members:
+            cells.append(
+                _escape(member["frame"]) + " · " + _escape(member["label"])
+                + " · " + _escape(member["object_id"])
+            )
+        parts.append("<li>" + " | ".join(cells) + "</li>")
+    parts.append("</ul>")
+    return "\n".join(parts)
 
 def _identity_errors(result: dict) -> str:
     parts = []
@@ -593,6 +665,19 @@ def render_report_html(report: dict) -> str:
                     _scores_row(label, identity["results"][name]["scores"])
                 )
         parts.append("</table>")
+
+        if identity.get("groups"):
+            parts.append("<h3>Vederea pe grupuri</h3>")
+            parts.append("<table>" + GROUPS_HEADER)
+            for name, label in GROUP_VARIANTS:
+                if name in identity["groups"]:
+                    parts.append(_groups_row(label, identity["groups"][name]))
+            parts.append("</table>")
+            if "groups_all" in identity["groups"]:
+                mixed = identity["groups"]["groups_all"]
+                if mixed["mixed_groups"]:
+                    parts.append("<h3>Grupuri amestecate (toate aliniate)</h3>")
+                    parts.append(_mixed_groups(mixed))
 
         if "matcher_all" in identity["results"]:
             parts.append("<h3>Erori de identitate ale matcher-ului</h3>")

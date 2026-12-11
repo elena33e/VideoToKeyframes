@@ -10,6 +10,7 @@ from .frame_sheet import FRAME_SHEET_COLUMNS, NO_OBJECTS
 
 OPTIONAL_MARK = "?"
 VALUES_COLUMN = "valori"
+UNKNOWN_VALUES = "?"
 
 
 def _values(text: str) -> tuple[str, ...]:
@@ -33,6 +34,9 @@ class GoldObject:
     # Nume locale ale indivizilor predefiniți legați de obiect (coloana
     # opțională „valori”), de exemplu valori de culoare.
     values: tuple[str, ...] = ()
+    # „?” în coloana valori: valoarea există, dar nu e cunoscută.
+    # Valorile unui astfel de obiect nu se evaluează.
+    values_unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,6 +200,11 @@ def read_frame_sheet(
             ids_by_frame[frame_id].add(object_id)
 
             frames_with_objects.add(frame_id)
+            values_text = _cell(row, VALUES_COLUMN)
+            if values_text == UNKNOWN_VALUES:
+                values_text_for_list = ""
+            else:
+                values_text_for_list = values_text
             objects.append(
                 GoldObject(
                     frame_id=frame_id,
@@ -205,7 +214,8 @@ def read_frame_sheet(
                     object_id=object_id,
                     optional=note.startswith(OPTIONAL_MARK),
                     line=line,
-                    values=_values(_cell(row, VALUES_COLUMN)),
+                    values=_values(values_text_for_list),
+                    values_unknown=values_text == UNKNOWN_VALUES,
                 )
             )
 
