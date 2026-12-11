@@ -15,10 +15,6 @@ from session_context.characteristics.selection import (
 )
 from session_context.graph import snapshot_session_context
 from session_context.models import SessionContext
-from session_context.identity.llm.analysis import IdentityAnalysisProposal
-from session_context.identity.llm.analysis_graph import (
-    record_identity_analysis,
-)
 from session_context.population_provenance import PopulationProvenance
 
 
@@ -37,10 +33,10 @@ def record_population_report(
     """Verifică grupul și păstrează propunerile sale în context.
 
     Returnează identificatorii selecțiilor caracteristicilor, pentru
-    compatibilitate cu apelanții existenți. Analizele identității
-    pot fi enumerate prin read_identity_analyses().
+    compatibilitate cu apelanții existenți.
 
     Rapoartele vechi fără propuneri nu creează înregistrări.
+    Cheia identity_analysis din rapoartele vechi este ignorată.
     Funcția trebuie apelată fără modificări concurente ale contextului.
     """
     records: dict[str, URIRef] = {}
@@ -98,15 +94,9 @@ def record_population_report(
             selection_document = candidate.get(
                 "characteristic_selection"
             )
-            identity_document = candidate.get(
-                "identity_analysis"
-            )
 
-            # Rapoartele vechi pot să nu conțină aceste propuneri.
-            if (
-                selection_document is None
-                and identity_document is None
-            ):
+            # Rapoartele vechi pot să nu conțină selecția.
+            if selection_document is None:
                 continue
 
             source = _mapping(
@@ -195,20 +185,6 @@ def record_population_report(
                     ontology=ontology_source.effective_graph,
                 )
                 records[analysis_id] = record
-                prepared_records.add(record)
-
-            if identity_document is not None:
-                identity_proposal = (
-                    IdentityAnalysisProposal.model_validate(
-                        identity_document
-                    )
-                )
-                record = record_identity_analysis(
-                    prepared,
-                    identity_proposal,
-                    provenance=provenance,
-                    ontology=ontology_source.effective_graph,
-                )
                 prepared_records.add(record)
 
     except (KeyError, TypeError) as exc:

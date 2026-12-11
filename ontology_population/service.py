@@ -19,10 +19,6 @@ from session_context.graph import entities_for_frame
 from session_context.models import SessionContext
 from interpretation.observations import ImageObservation
 from session_context.identity.models import AbsoluteIRI
-from session_context.identity.llm.analysis import (
-    IdentityAnalysisProposal,
-    check_identity_analysis_proposal,
-)
 from .strategies.base import GenerationStrategy
 from .config import MAX_BATCH_SIZE, POPULATION_BASE_IRI
 from .prompting import PROMPT_VERSION, SYSTEM_PROMPT
@@ -48,7 +44,6 @@ class PopulationGraph:
     jsonld: dict[str, Any]
     entity_iris_by_source_id: dict[str, str]
     characteristic_selection: dict[str, Any] | None = None
-    identity_analysis: dict[str, Any] | None = None
 
 @dataclass(frozen=True)
 class PopulationResponse:
@@ -59,7 +54,6 @@ class PopulationResponse:
 
     graphs: dict[str, dict[str, Any]]
     characteristic_selection: CharacteristicSelectionProposal
-    identity_analysis: IdentityAnalysisProposal
 
 @dataclass(frozen=True)
 class PopulationBatchResult:
@@ -356,12 +350,11 @@ def _read_population_response(
             or set(document) != {
                 "graphs",
                 "characteristic_selection",
-                "identity_analysis",
             }
         ):
             raise PopulationError(
-                "Răspunsul trebuie să conțină exact graphs, "
-                "characteristic_selection și identity_analysis."
+                "Răspunsul trebuie să conțină exact graphs "
+                "și characteristic_selection."
             )
 
         graphs = _read_graphs(document["graphs"], expected_graphs)
@@ -369,15 +362,6 @@ def _read_population_response(
         selection = check_selection_proposal(
             CharacteristicSelectionProposal.model_validate(
                 document["characteristic_selection"]
-            ),
-            context=context,
-            expected_occurrences=expected_occurrences,
-            ontology=ontology,
-        )
-
-        identity_analysis = check_identity_analysis_proposal(
-            IdentityAnalysisProposal.model_validate(
-                document["identity_analysis"]
             ),
             context=context,
             expected_occurrences=expected_occurrences,
@@ -392,7 +376,6 @@ def _read_population_response(
     return PopulationResponse(
         graphs=graphs,
         characteristic_selection=selection,
-        identity_analysis=identity_analysis,
     )
 
 
@@ -529,23 +512,16 @@ def _restore_reference_transport(
                     else item
                 )
 
-            elif key == "relevant_observation_iris" and isinstance(item, list):
-                result[key] = [
-                    aliases.get(iri, iri)
-                    if isinstance(iri, str)
-                    else iri
-                    for iri in item
-                ]
-
             else:
                 result[key] = restore(item)
 
         return result
 
     if isinstance(document, dict):
-        for key in ("characteristic_selection", "identity_analysis"):
-            if key in document:
-                document[key] = restore(document[key])
+        if "characteristic_selection" in document:
+            document["characteristic_selection"] = restore(
+                document["characteristic_selection"]
+            )
 
     return document
 
@@ -684,10 +660,6 @@ def populate_batch(
         appearance.occurrence_iri: appearance
         for appearance in parsed.characteristic_selection.appearances
     }
-    analyses_by_occurrence = {
-        appearance.occurrence_iri: appearance
-        for appearance in parsed.identity_analysis.appearances
-    }
 
     return PopulationBatchResult(
         graphs={
@@ -698,18 +670,6 @@ def populate_batch(
                     CharacteristicSelectionProposal(
                         appearances=tuple(
                             selections_by_occurrence[
-                                reference["occurrence_iri"]
-                            ]
-                            for reference in entry[
-                                "source_references_by_source_id"
-                            ].values()
-                        ),
-                    ).model_dump(mode="json")
-                ),
-                identity_analysis=(
-                    IdentityAnalysisProposal(
-                        appearances=tuple(
-                            analyses_by_occurrence[
                                 reference["occurrence_iri"]
                             ]
                             for reference in entry[
