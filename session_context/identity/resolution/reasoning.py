@@ -22,6 +22,7 @@ from session_context.models import SessionContext
 from ..graph import object_for_occurrence
 from ..abox import prepare_clip_abox
 from ..clip_matching.grouping import MatchGroup, build_match_groups
+from ..clip_matching.matcher import MatchOccurrence, clip_occurrences
 from ..clip_matching.scoring import iter_clip_scores
 
 
@@ -72,6 +73,22 @@ class ClipMatchSnapshot:
 class ClipMatchProposals:
     groups: tuple[MatchGroup, ...]
     snapshot: ClipMatchSnapshot
+    separations: tuple[tuple[URIRef, URIRef], ...] = ()
+    occurrences: tuple[MatchOccurrence, ...] = ()
+
+    @property
+    def ungrouped(self) -> tuple[MatchOccurrence, ...]:
+        """Aparițiile clipului care nu sunt în niciun grup, în aceeași ordine."""
+        grouped = set()
+        for group in self.groups:
+            for member in group.members:
+                grouped.add(member.occurrence_iri)
+
+        result = []
+        for occurrence in self.occurrences:
+            if occurrence.occurrence_iri not in grouped:
+                result.append(occurrence)
+        return tuple(result)
 
 
 def clip_match_snapshot(
@@ -125,7 +142,10 @@ def propose_clip_match_groups(
         minimum_coverage=minimum_coverage,
         incompatible_pairs=incompatible_pairs,
     )
-    return ClipMatchProposals(groups=groups, snapshot=snapshot)
+    occurrences = clip_occurrences(context, abox)
+    return ClipMatchProposals(
+        groups=groups, snapshot=snapshot, occurrences=occurrences,
+    )
 
 
 def verify_selected_match_groups(

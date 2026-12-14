@@ -90,6 +90,52 @@ def _stage_identity_pairs(
 
     return frozenset(set(graph) - before), tuple(decision_iris)
 
+def _recorded_separations(context: SessionContext) -> set[frozenset[URIRef]]:
+    """Perechile deja respinse, indiferent de sensul în care au fost scrise."""
+    graph = context.identities
+    recorded = set()
+    for decision in graph.subjects(
+        CTX.identityOutcome, Literal("different_objects")
+    ):
+        left = graph.value(decision, CTX.leftOccurrence, any=False)
+        right = graph.value(decision, CTX.rightOccurrence, any=False)
+        recorded.add(frozenset((left, right)))
+    return recorded
+
+
+def _stage_separations(
+    staged: SessionContext,
+    separations: tuple[tuple[URIRef, URIRef], ...],
+    actor: str,
+    text: str,
+) -> tuple[frozenset[Triple], tuple[URIRef, ...]]:
+    """Pregătește deciziile "different_objects", fără perechile deja scrise."""
+    graph = staged.identities
+    before = set(graph)
+    recorded = _recorded_separations(staged)
+    justification = json.dumps({
+        "method": "clip-match-review-v1",
+        "text": text,
+    }, ensure_ascii=False)
+
+    decision_iris = []
+    for left, right in separations:
+        pair = frozenset((left, right))
+        if pair in recorded:
+            continue
+
+        decision = IdentityDecision(
+            session_id=staged.session_id,
+            left_occurrence_iri=str(left),
+            right_occurrence_iri=str(right),
+            outcome="different_objects",
+            decided_by=actor,
+            justification=justification,
+        )
+        decision_iris.append(record_identity_decision(staged, decision))
+        recorded.add(pair)
+
+    return frozenset(set(graph) - before), tuple(decision_iris)
 
 def _revision_fingerprints(
     context: SessionContext,
@@ -147,6 +193,8 @@ def prepare_clip_match_confirmation(
         for link in group.links
     }
 
+
+
     def justification_for(left: URIRef, right: URIRef) -> str:
         link = links[left, right]
         return json.dumps({
@@ -156,11 +204,18 @@ def prepare_clip_match_confirmation(
             "coverage": link.coverage,
         }, ensure_ascii=False)
 
-    additions, decision_iris = _stage_identity_pairs(
+    # Separările se scriu primele, ca o asociere care le contrazice să fie refuzată.
+    separation_additions, separation_iris = _stage_separations(
+        staged, proposals.separations, actor, text,
+    )
+    pair_additions, pair_iris = _stage_identity_pairs(
         staged, tuple(links), actor, justification_for,
     )
     return PreparedClipMatchConfirmation(
-        proposals.snapshot, check, additions, decision_iris,
+        proposals.snapshot,
+        check,
+        separation_additions | pair_additions,
+        separation_iris + pair_iris,
     )
 
 

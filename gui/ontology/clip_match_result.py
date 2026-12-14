@@ -1,5 +1,6 @@
 """Afișarea grupurilor de apariții propuse pentru un clip."""
 
+from collections.abc import Iterable
 from rdflib import Literal, RDF, RDFS, URIRef
 from rdflib.term import Node
 
@@ -9,6 +10,7 @@ from session_context.identity.clip_matching.scoring import PropertyComparison
 from session_context.identity.resolution.reasoning import ClipMatchProposals
 from session_context.models import SessionContext
 from reasoning.identity import IdentityGraphCheck
+from ontology_population.review import ReviewFrame
 
 CHECK_LABELS = {
     "consistent": "Consistent",
@@ -25,6 +27,20 @@ def local_name(term: Node) -> str:
     return text.rsplit(":", 1)[-1]
 
 
+def frame_number(
+    context: SessionContext,
+    occurrence: MatchOccurrence,
+) -> int | None:
+    """Numărul cadrului apariției în sesiune, începând de la 1."""
+    frame_ids = []
+    for frame_id in context.frame_iris:
+        frame_ids.append(str(frame_id))
+
+    if str(occurrence.frame_id) in frame_ids:
+        return frame_ids.index(str(occurrence.frame_id)) + 1
+    return None
+
+
 def occurrence_label(
     context: SessionContext,
     occurrence: MatchOccurrence,
@@ -33,14 +49,10 @@ def occurrence_label(
     if label is None:
         label = local_name(occurrence.occurrence_iri)
 
-    frame_ids = []
-    for frame_id in context.frame_iris:
-        frame_ids.append(str(frame_id))
-
-    if str(occurrence.frame_id) in frame_ids:
-        number = frame_ids.index(str(occurrence.frame_id)) + 1
-        return f"{label} [cadrul {number}]"
-    return str(label)
+    number = frame_number(context, occurrence)
+    if number is None:
+        return str(label)
+    return f"{label} [cadrul {number}]"
 
 
 def _values_text(values: frozenset[Node]) -> str:
@@ -82,21 +94,58 @@ def _comparison_line(comparison: PropertyComparison) -> str:
     )
 
 
-def group_minimums(group: MatchGroup) -> tuple[float, float]:
-    """Cel mai mic scor și cea mai mică acoperire dintre legăturile grupului."""
+def group_minimums(group: MatchGroup) -> tuple[float | None, float | None]:
+    """Cel mai mic scor și cea mai mică acoperire dintre legăturile cu scor.
+
+    Legăturile făcute de expert nu au scor, iar acoperirea lor nu este o
+    măsurătoare, deci nu intră în minim. Un grup fără nicio legătură cu scor
+    întoarce (None, None).
+    """
     minimum_score = None
     minimum_coverage = None
     for link in group.links:
-        if link.score is not None:
-            if minimum_score is None or link.score < minimum_score:
-                minimum_score = link.score
+        if link.score is None:
+            continue
+        if minimum_score is None or link.score < minimum_score:
+            minimum_score = link.score
         if minimum_coverage is None or link.coverage < minimum_coverage:
             minimum_coverage = link.coverage
-
-    if minimum_score is None or minimum_coverage is None:
-        raise ValueError("Grupul nu are legături evaluate.")
     return minimum_score, minimum_coverage
 
+
+def _number_text(value: float | None) -> str:
+    """Valoarea cu două zecimale, sau o liniuță când nu există."""
+    if value is None:
+        return "—"
+    return f"{value:.2f}"
+
+def _group_title(
+    index: int,
+    group: MatchGroup,
+    context: SessionContext,
+) -> str:
+    """Titlul rândului de grup: număr, clase, câte apariții, din ce cadre."""
+    class_names = set()
+    numbers = set()
+    for member in group.members:
+        for class_iri in member.classes:
+            class_names.add(local_name(class_iri))
+
+        number = frame_number(context, member)
+        if number is not None:
+            numbers.add(number)
+
+    frame_texts = []
+    for number in sorted(numbers):
+        frame_texts.append(str(number))
+
+    parts = [f"Grup {index + 1}"]
+    if class_names:
+        parts.append(", ".join(sorted(class_names)))
+    parts.append(f"{len(group.members)} apariții")
+    if frame_texts:
+        parts.append("cadrele " + ", ".join(frame_texts))
+    return " · ".join(parts)
 
 def clip_group_rows(
     proposals: ClipMatchProposals,
@@ -105,20 +154,138 @@ def clip_group_rows(
     """Rânduri pentru listă: identificatorul este poziția grupului."""
     rows = []
     for index, group in enumerate(proposals.groups):
-        members = []
-        for member in group.members:
-            members.append(occurrence_label(context, member))
-
         minimum_score, minimum_coverage = group_minimums(group)
         rows.append((
             str(index),
             (
-                "; ".join(members),
-                f"{minimum_score:.2f}",
-                f"{minimum_coverage:.2f}",
+                _group_title(index, group, context),
+                _number_text(minimum_score),
+                _number_text(minimum_coverage),
             ),
         ))
     return rows
+
+def ordered_members(
+    group: MatchGroup,
+    context: SessionContext,
+) -> list[tuple[int, MatchOccurrence]]:
+    """Aparițiile grupului în ordinea cadrelor.
+
+    Fiecare element este (poziția reală în group.members, apariția).
+    """
+    return _members_by_frame(group.members, context)
+
+
+def _members_by_frame(
+    members: tuple[MatchOccurrence, ...],
+    context: SessionContext,
+) -> list[tuple[int, MatchOccurrence]]:
+    """Aparițiile în ordinea cadrelor, fiecare cu poziția ei reală în tuplu.
+
+    Un cadru necunoscut sesiunii merge la coadă.
+    """
+    entries = []
+    for position, member in enumerate(members):
+        number = frame_number(context, member)
+        if number is None:
+            number = len(context.frame_iris) + 1
+        entries.append((number, position, member))
+
+    # Poziția este unică, deci apariția nu ajunge niciodată comparată.
+    entries.sort(key=lambda entry: (entry[0], entry[1]))
+
+    result = []
+    for _, position, member in entries:
+        result.append((position, member))
+    return result
+
+
+def clip_member_rows(
+    group: MatchGroup,
+    group_index: int,
+    context: SessionContext,
+) -> list[tuple[str, tuple[str, str, str]]]:
+    """Rândurile-copil ale unui grup, în ordinea cadrelor.
+
+    Identificatorul este "<poziția grupului>:<poziția apariției în grup>".
+    Poziția rămâne cea reală chiar dacă rândurile sunt afișate sortat,
+    ca identificatorul să regăsească apariția corectă.
+    """
+    rows = []
+    for position, member in ordered_members(group, context):
+        identifier = f"{group_index}:{position}"
+        rows.append((identifier, (_member_row_text(member, context), "", "")))
+    return rows
+
+
+def _member_row_text(member: MatchOccurrence, context: SessionContext) -> str:
+    classes = []
+    for class_iri in member.classes:
+        classes.append(local_name(class_iri))
+
+    label = occurrence_label(context, member)
+    return f"{label} · {', '.join(classes)}"
+
+
+UNGROUPED_ROW = "u"
+
+
+def is_ungrouped_row(identifier: str) -> bool:
+    """Rândul secțiunii „Apariții negrupate" sau un copil al ei."""
+    return identifier == UNGROUPED_ROW or identifier.startswith(UNGROUPED_ROW + ":")
+
+
+def clip_ungrouped_rows(
+    proposals: ClipMatchProposals,
+    context: SessionContext,
+) -> list[tuple[str, tuple[str, str, str]]]:
+    """Rândul secțiunii urmat de câte un rând pentru fiecare apariție negrupată.
+
+    Identificatorul unei apariții este "u:<poziția în proposals.ungrouped>".
+    Fără apariții negrupate lista este goală.
+    """
+    ungrouped = proposals.ungrouped
+    if not ungrouped:
+        return []
+
+    title = f"Apariții negrupate · {len(ungrouped)}"
+    rows = [(UNGROUPED_ROW, (title, "", ""))]
+    for position, member in _members_by_frame(ungrouped, context):
+        identifier = f"{UNGROUPED_ROW}:{position}"
+        rows.append((identifier, (_member_row_text(member, context), "", "")))
+    return rows
+
+
+def ungrouped_text(count: int) -> str:
+    """Explicația afișată când este aleasă secțiunea „Apariții negrupate"."""
+    return (
+        f"Apariții negrupate · {count}\n\n"
+        "Aceste apariții nu fac parte din niciun grup și rămân indivizi "
+        "separați. Alege una pentru a vedea cadrul și datele ei."
+    )
+
+
+def find_review_frame(
+    frames: Iterable[ReviewFrame],
+    frame_id: str,
+) -> ReviewFrame | None:
+    """Cadrul de revizie cu identificatorul dat, dacă există."""
+    for frame in frames:
+        if frame.frame_id == frame_id:
+            return frame
+    return None
+
+
+def entity_for_occurrence(
+    frame: ReviewFrame,
+    occurrence: MatchOccurrence,
+) -> dict | None:
+    """Intrarea din observația cadrului care descrie apariția dată."""
+    occurrence_id = str(occurrence.occurrence_iri)
+    for entity in frame.observation["entities"]:
+        if entity["id"] == occurrence_id:
+            return entity
+    return None
 
 MAX_CHECK_LINES = 20
 
@@ -222,9 +389,20 @@ def format_clip_check(
 
 def format_clip_group(group: MatchGroup, context: SessionContext) -> str:
     minimum_score, minimum_coverage = group_minimums(group)
+    if minimum_score is None or minimum_coverage is None:
+        summary = (
+            f"Grup de {len(group.members)} apariții · "
+            "fără legături evaluate automat"
+        )
+    else:
+        summary = (
+            f"Grup de {len(group.members)} apariții · "
+            f"scor minim {minimum_score:.2f} · "
+            f"acoperire minimă {minimum_coverage:.2f}"
+        )
+
     lines = [
-        f"Grup de {len(group.members)} apariții · "
-        f"scor minim {minimum_score:.2f} · acoperire minimă {minimum_coverage:.2f}",
+        summary,
         "Propunerea este generată din ABox-ul comun al clipului și nu este "
         "o decizie. Identitatea se înregistrează numai la confirmare.",
         "",
@@ -238,10 +416,14 @@ def format_clip_group(group: MatchGroup, context: SessionContext) -> str:
             f"  • {occurrence_label(context, member)} · {', '.join(classes)}"
         )
 
-    lines.extend(["", "Legături evaluate"])
+    lines.extend(["", "Legături"])
     for link in group.links:
         left = occurrence_label(context, link.candidate.left)
         right = occurrence_label(context, link.candidate.right)
+        if link.score is None:
+            lines.append(f"  {left} ↔ {right} · legătură făcută de expert")
+            continue
+
         lines.append(
             f"  {left} ↔ {right} · scor {link.score:.2f} · "
             f"acoperire {link.coverage:.2f}"

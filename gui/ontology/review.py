@@ -8,11 +8,13 @@ from queue import Empty, Queue
 from threading import Thread
 from tkinter.scrolledtext import ScrolledText
 from typing import Any
+from collections.abc import Sequence
 
 from PIL import (
     Image,
     ImageOps,
     ImageTk,
+    ImageDraw
 )
 from urllib.parse import unquote
 
@@ -76,6 +78,101 @@ def _label(graph: Graph, iri: URIRef, *, schema: Graph | None = None) -> str:
 
     return min(candidates)[2] if candidates else _local_name(str(iri))
 
+def entity_text(entity: dict[str, Any]) -> str:
+    """Numele, caracteristicile și poziția unei apariții din observație."""
+    details = []
+    for item in entity.get("characteristics", []):
+        detail = f"{item['name']}: {item['value']}"
+        if item["uncertain"]:
+            detail += " (incert)"
+        details.append(detail)
+
+    if entity.get("features"):
+        details.append(
+            "Descriere din raportul vechi: "
+            + "; ".join(entity["features"])
+        )
+
+    position = (
+        f"Poziție: {entity['location']} · "
+        f"Vizibilitate: {entity['visibility']}"
+    )
+    return "\n  ".join([entity["name"], *details, position])
+
+def frame_preview(
+    path: Path | None,
+    size: tuple[int, int],
+) -> Image.Image | None:
+    """Miniatura unui cadru, sau None dacă imaginea nu poate fi citită."""
+    if path is None:
+        return None
+
+    try:
+        with Image.open(path) as original:
+            preview = ImageOps.exif_transpose(original)
+            preview.thumbnail(size)
+            preview.load()
+    except (OSError, ValueError):
+        return None
+
+    return preview
+
+STRIP_BACKGROUND = "#2b2b2b"
+
+
+def frames_strip(
+    items: Sequence[tuple[str, Path | None]],
+    size: tuple[int, int],
+) -> Image.Image | None:
+    """Miniaturile mai multor cadre într-o singură imagine, în grilă.
+
+    Fiecare element este (etichetă, calea imaginii), în ordinea dorită.
+    Un cadru fără imagine citibilă lasă locul gol, ca ordinea să rămână
+    aceeași. Dacă nicio imagine nu poate fi citită, întoarce None.
+    """
+    if not items:
+        return None
+
+    columns = 2
+    if len(items) > 4:
+        columns = 3
+    rows = (len(items) + columns - 1) // columns
+
+    tile_width = size[0] // columns
+    tile_height = size[1] // rows
+
+    canvas = Image.new(
+        "RGB",
+        (tile_width * columns, tile_height * rows),
+        STRIP_BACKGROUND,
+    )
+    drawer = ImageDraw.Draw(canvas)
+    readable = 0
+
+    for index, item in enumerate(items):
+        label, path = item
+        left = (index % columns) * tile_width
+        top = (index // columns) * tile_height
+
+        preview = frame_preview(path, (tile_width - 4, tile_height - 4))
+        if preview is not None:
+            readable += 1
+            offset_x = left + (tile_width - preview.width) // 2
+            offset_y = top + (tile_height - preview.height) // 2
+            canvas.paste(preview.convert("RGB"), (offset_x, offset_y))
+
+        box = drawer.textbbox((left + 4, top + 4), label)
+        drawer.rectangle(
+            (box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2),
+            fill=STRIP_BACKGROUND,
+        )
+        drawer.text((left + 4, top + 4), label, fill="white")
+
+    if readable == 0:
+        return None
+    return canvas
+
+
 def _source_text(observation: dict[str, Any]) -> str:
     names = {
         entity["id"]: entity["name"] + (
@@ -86,27 +183,7 @@ def _source_text(observation: dict[str, Any]) -> str:
     entities = []
 
     for entity in observation["entities"]:
-        details = [
-            f"{item['name']}: {item['value']}"
-            + (" (incert)" if item["uncertain"] else "")
-            for item in entity.get("characteristics", [])
-        ]
-
-        if entity.get("features"):
-            details.append(
-                "Descriere din raportul vechi: "
-                + "; ".join(entity["features"])
-            )
-
-        text = "\n  ".join([
-            entity["name"],
-            *details,
-            (
-                f"Poziție: {entity['location']} · "
-                f"Vizibilitate: {entity['visibility']}"
-            ),
-        ])
-
+        text = entity_text(entity)
         entities.append((text, entity.get("uncertain")))
     relations = [
         (
@@ -705,16 +782,10 @@ class OntologyReview(ttk.Frame):
     def _show_source(self, frame: ReviewFrame) -> None:
         self.source_photo = None
         self.source_image.configure(image="", text="Imagine indisponibilă.")
-        if frame.image_path is not None:
-            try:
-                with Image.open(frame.image_path) as original:
-                    preview = ImageOps.exif_transpose(original)
-                    preview.thumbnail((420, 300))
-                    self.source_photo = ImageTk.PhotoImage(preview, master=self)
-            except (OSError, ValueError):
-                pass
 
-        if self.source_photo is not None:
+        preview = frame_preview(frame.image_path, (420, 300))
+        if preview is not None:
+            self.source_photo = ImageTk.PhotoImage(preview, master=self)
             self.source_image.configure(image=self.source_photo, text="")
 
         self._set_text(self.source_text, _source_text(frame.observation))

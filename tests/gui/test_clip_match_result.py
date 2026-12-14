@@ -7,8 +7,15 @@ from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
 from gui.ontology.clip_match_result import (
     clip_group_rows,
+    clip_member_rows,
+    clip_ungrouped_rows,
+    entity_for_occurrence,
+    find_review_frame,
     format_clip_group,
     group_minimums,
+    is_ungrouped_row,
+    ordered_members,
+    ungrouped_text,
 )
 from session_context.identity.clip_matching.grouping import MatchGroup
 from session_context.identity.clip_matching.matcher import (
@@ -19,6 +26,7 @@ from session_context.identity.clip_matching.scoring import (
     CandidateScore,
     PropertyComparison,
 )
+from session_context.identity.resolution.reasoning import ClipMatchProposals
 
 
 EX = "https://example.test/clip-result#"
@@ -78,6 +86,15 @@ def make_group():
     return MatchGroup(members=(left, right), links=(link,)), left, right
 
 
+def make_manual_link(left, right):
+    return CandidateScore(
+        candidate=MatchCandidate(left, right),
+        comparisons=(),
+        score=None,
+        coverage=0.0,
+    )
+
+
 class ClipMatchResultTest(unittest.TestCase):
     def test_minimums_come_from_links(self):
         group, _, _ = make_group()
@@ -97,10 +114,23 @@ class ClipMatchResultTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         identifier, values = rows[0]
         self.assertEqual(identifier, "0")
-        self.assertIn("[cadrul 1]", values[0])
-        self.assertIn("[cadrul 2]", values[0])
+        self.assertEqual(
+            values[0],
+            "Grup 1 · Ou_incondeiat · 2 apariții · cadrele 1, 2",
+        )
         self.assertEqual(values[1], "1.00")
         self.assertEqual(values[2], "0.67")
+
+    def test_group_title_omits_frames_that_the_session_does_not_know(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+        context.frame_iris = ()
+        proposals = SimpleNamespace(groups=(group,))
+
+        rows = clip_group_rows(proposals, context)
+
+        _, values = rows[0]
+        self.assertEqual(values[0], "Grup 1 · Ou_incondeiat · 2 apariții")
 
     def test_detail_names_every_slot_and_its_state(self):
         group, left, right = make_group()
@@ -112,6 +142,240 @@ class ClipMatchResultTest(unittest.TestCase):
         self.assertIn("P43_has_dimension: — | Lucios · lipsă la una", text)
         self.assertIn("nu este o decizie", text)
 
+    def test_minimums_ignore_links_made_by_the_expert(self):
+        group, left, right = make_group()
+        extra = occurrence("c", "frame-3")
+        group = MatchGroup(
+            members=(left, right, extra),
+            links=(group.links[0], make_manual_link(right, extra)),
+        )
+
+        score, coverage = group_minimums(group)
+
+        self.assertEqual(score, 1.0)
+        self.assertAlmostEqual(coverage, 2.0 / 3.0)
+
+    def test_group_with_only_manual_links_has_no_minimums(self):
+        left = occurrence("a", "frame-1")
+        right = occurrence("c", "frame-3")
+        group = MatchGroup(
+            members=(left, right),
+            links=(make_manual_link(left, right),),
+        )
+
+        self.assertEqual(group_minimums(group), (None, None))
+
+    def test_rows_show_a_dash_for_a_group_without_scored_links(self):
+        left = occurrence("a", "frame-1")
+        right = occurrence("c", "frame-3")
+        group = MatchGroup(
+            members=(left, right),
+            links=(make_manual_link(left, right),),
+        )
+        context = make_context([left, right])
+        proposals = SimpleNamespace(groups=(group,))
+
+        rows = clip_group_rows(proposals, context)
+
+        _, values = rows[0]
+        self.assertEqual(values[1], "—")
+        self.assertEqual(values[2], "—")
+
+    def test_detail_marks_links_made_by_the_expert(self):
+        left = occurrence("a", "frame-1")
+        right = occurrence("c", "frame-3")
+        group = MatchGroup(
+            members=(left, right),
+            links=(make_manual_link(left, right),),
+        )
+        context = make_context([left, right])
+
+        text = format_clip_group(group, context)
+
+        self.assertIn("fără legături evaluate automat", text)
+        self.assertIn("legătură făcută de expert", text)
+        self.assertNotIn("None", text)
+        self.assertNotIn("scor minim", text)
+
+    def test_detail_keeps_scores_for_the_scored_links_of_an_edited_group(self):
+        group, left, right = make_group()
+        extra = occurrence("c", "frame-3")
+        group = MatchGroup(
+            members=(left, right, extra),
+            links=(group.links[0], make_manual_link(right, extra)),
+        )
+        context = make_context([left, right, extra])
+
+        text = format_clip_group(group, context)
+
+        self.assertIn("scor minim 1.00 · acoperire minimă 0.67", text)
+        self.assertIn("scor 1.00 · acoperire 0.67", text)
+        self.assertIn("legătură făcută de expert", text)
+
+
+def make_review_frame(frame_id, entities):
+    return SimpleNamespace(
+        frame_id=frame_id,
+        image_path=None,
+        observation={"entities": entities},
+    )
+
+
+class ClipMemberLookupTest(unittest.TestCase):
+    def test_member_rows_are_children_of_the_group_position(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+
+        rows = clip_member_rows(group, 3, context)
+
+        identifiers = []
+        for identifier, _ in rows:
+            identifiers.append(identifier)
+        self.assertEqual(identifiers, ["3:0", "3:1"])
+
+        _, first_values = rows[0]
+        _, second_values = rows[1]
+        self.assertEqual(
+            first_values, ("Ou_frame-1 [cadrul 1] · Ou_incondeiat", "", ""),
+        )
+        self.assertEqual(
+            second_values, ("Ou_frame-2 [cadrul 2] · Ou_incondeiat", "", ""),
+        )
+
+    def test_member_rows_follow_frame_order_but_keep_real_positions(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+        reversed_group = MatchGroup(members=(right, left), links=group.links)
+
+        rows = clip_member_rows(reversed_group, 0, context)
+
+        identifiers = []
+        for identifier, _ in rows:
+            identifiers.append(identifier)
+        self.assertEqual(identifiers, ["0:1", "0:0"])
+        _, first_values = rows[0]
+        self.assertIn("Ou_frame-1 [cadrul 1]", first_values[0])
+
+    def test_member_from_an_unknown_frame_goes_last(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+        context.frame_iris = ("frame-2",)
+
+        rows = clip_member_rows(group, 0, context)
+
+        identifiers = []
+        for identifier, _ in rows:
+            identifiers.append(identifier)
+        self.assertEqual(identifiers, ["0:1", "0:0"])
+
+    def test_ordered_members_pairs_real_positions_with_members(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+        reversed_group = MatchGroup(members=(right, left), links=group.links)
+
+        ordered = ordered_members(reversed_group, context)
+
+        self.assertEqual(ordered, [(1, left), (0, right)])
+
+    def test_ordered_members_put_unknown_frames_last(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+        context.frame_iris = ("frame-2",)
+
+        ordered = ordered_members(group, context)
+
+        self.assertEqual(ordered, [(1, right), (0, left)])
+
+    def test_ordered_members_keep_group_order_when_no_frame_is_known(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+        context.frame_iris = ()
+
+        ordered = ordered_members(group, context)
+
+        self.assertEqual(ordered, [(0, left), (1, right)])
+
+    def test_review_frame_is_found_by_frame_id(self):
+        first = make_review_frame("frame-1", [])
+        second = make_review_frame("frame-2", [])
+
+        self.assertIs(find_review_frame([first, second], "frame-2"), second)
+        self.assertIsNone(find_review_frame([first, second], "frame-9"))
+        self.assertIsNone(find_review_frame([], "frame-1"))
+
+    def test_entity_is_found_by_occurrence_iri(self):
+        _, left, right = make_group()
+        left_entity = {"id": str(left.occurrence_iri), "name": "Ou"}
+        other_entity = {"id": EX + "occ-other", "name": "Vas"}
+        frame = make_review_frame("frame-1", [other_entity, left_entity])
+
+        self.assertIs(entity_for_occurrence(frame, left), left_entity)
+        self.assertIsNone(entity_for_occurrence(frame, right))
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UngroupedRowsTest(unittest.TestCase):
+    def setUp(self):
+        self.left = occurrence("a", "frame-1")
+        self.right = occurrence("b", "frame-2")
+        self.late = occurrence("c", "frame-2")
+        self.early = occurrence("d", "frame-1")
+        link = CandidateScore(
+            candidate=MatchCandidate(self.left, self.right),
+            comparisons=(),
+            score=1.0,
+            coverage=1.0,
+        )
+        group = MatchGroup(members=(self.left, self.right), links=(link,))
+        listed = (self.left, self.right, self.late, self.early)
+        self.proposals = ClipMatchProposals(
+            groups=(group,), snapshot=None, occurrences=listed,
+        )
+        self.context = make_context(listed)
+
+    def test_section_row_comes_first_and_counts_the_occurrences(self):
+        rows = clip_ungrouped_rows(self.proposals, self.context)
+
+        self.assertEqual(
+            rows[0], ("u", ("Apariții negrupate · 2", "", "")),
+        )
+        self.assertEqual(len(rows), 3)
+
+    def test_children_follow_frame_order_but_keep_real_positions(self):
+        rows = clip_ungrouped_rows(self.proposals, self.context)
+
+        # Ordinea în proposals.ungrouped este (late, early).
+        self.assertEqual(
+            rows[1:],
+            [
+                ("u:1", ("Ou_frame-1 [cadrul 1] · Ou_incondeiat", "", "")),
+                ("u:0", ("Ou_frame-2 [cadrul 2] · Ou_incondeiat", "", "")),
+            ],
+        )
+
+    def test_there_are_no_rows_without_ungrouped_occurrences(self):
+        proposals = ClipMatchProposals(
+            groups=self.proposals.groups, snapshot=None,
+        )
+
+        self.assertEqual(clip_ungrouped_rows(proposals, self.context), [])
+
+    def test_group_rows_do_not_include_the_ungrouped(self):
+        rows = clip_group_rows(self.proposals, self.context)
+
+        self.assertEqual([row for row, _ in rows], ["0"])
+
+    def test_ungrouped_identifiers_are_told_apart_from_group_ones(self):
+        self.assertTrue(is_ungrouped_row("u"))
+        self.assertTrue(is_ungrouped_row("u:3"))
+        for identifier in ("0", "0:1", "10:2", ""):
+            self.assertFalse(is_ungrouped_row(identifier))
+
+    def test_section_text_says_they_stay_separate_individuals(self):
+        text = ungrouped_text(2)
+
+        self.assertIn("Apariții negrupate · 2", text)
+        self.assertIn("indivizi separați", text)

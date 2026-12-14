@@ -48,7 +48,7 @@ class ClipConfirmationTabTest(unittest.TestCase):
         self.addCleanup(self.window.destroy)
 
         self.window.review = SimpleNamespace(
-            ontology_source=object(), reasoning_busy=False,
+            ontology_source=object(), reasoning_busy=False, frames=[],
         )
         self.proposals = make_proposals([make_group()])
         self.window._show_clip_groups(self.proposals, self.context)
@@ -81,6 +81,22 @@ class ClipConfirmationTabTest(unittest.TestCase):
         self.assertIn("Compatibilă logic", self.window.status.get())
         self.on_confirmation.assert_not_called()
         self.assertEqual(self.window.clip_groups.get_children(), ("0",))
+
+    def test_selected_member_verifies_its_whole_group(self):
+        self.window.clip_groups.selection_set("0:1")
+        self.root.update()
+        check = SimpleNamespace(status="compatible")
+
+        with patch(
+            "gui.ontology.window.verify_selected_match_groups",
+            return_value=check,
+        ) as verify:
+            self.window._verify_selected_clip_groups()
+            self.wait_until_idle()
+
+        self.assertEqual(
+            verify.call_args.args[1], (self.proposals.groups[0],),
+        )
 
     def test_incompatible_selection_is_reported(self):
         check = SimpleNamespace(status="incompatible")
