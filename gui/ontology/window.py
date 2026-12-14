@@ -21,9 +21,15 @@ from tkinter import (
 from typing import Any
 
 from dotenv import load_dotenv
+from PIL import ImageTk
 from rdflib.util import guess_format
 
-from gui.ontology.review import OntologyReview
+from gui.ontology.review import (
+    OntologyReview,
+    entity_text,
+    frame_preview,
+    frames_strip,
+)
 from ontology_population.strategies.claude import ClaudeClient
 from ontology_population.config import (
     DEFAULT_CLAUDE_MODEL,
@@ -47,6 +53,8 @@ from session_context.identity.resolution.reasoning import (
     verify_selected_match_groups,
 )
 from session_context.graph import snapshot_session_context
+from session_context.identity.clip_matching.matcher import MatchOccurrence
+from session_context.identity.clip_matching.grouping import MatchGroup
 from session_context.models import SessionContext
 from collections.abc import Callable
 from copy import deepcopy
@@ -56,17 +64,32 @@ from reasoning.service import ENGINES
 from gui.ontology.clip_match_result import (
     CHECK_LABELS,
     clip_group_rows,
+    clip_member_rows,
+    clip_ungrouped_rows,
+    entity_for_occurrence,
+    find_review_frame,
     format_clip_check,
+    frame_number,
     format_clip_group,
+    is_ungrouped_row,
+    occurrence_label,
+    ordered_members,
+    ungrouped_text,
 )
 from rdflib import URIRef
+from gui.ontology.group_choice import ask_target_group
 from session_context.identity.resolution.confirmation import (
     PreparedClipMatchConfirmation,
     prepare_clip_match_confirmation,
 )
+from session_context.identity.resolution.editing import (
+    move_member,
+    remove_member,
+)
 
 CLIP_MINIMUM_SCORE = 0.70
 CLIP_MINIMUM_COVERAGE = 0.50
+CLIP_PICTURE_SIZE = (420, 300)
 PROVIDERS = {
     "openai": ("OPENAI", DEFAULT_OPENAI_MODEL, OpenAIClient),
     "claude": ("ANTHROPIC", DEFAULT_CLAUDE_MODEL, ClaudeClient),
@@ -226,6 +249,8 @@ class OntologyWindow(ttk.Frame):
         self.events = Queue()
         self.stop = Event()
         self.review: OntologyReview | None = None
+        self.clip_proposals: ClipMatchProposals | None = None
+        self.clip_context: SessionContext | None = None
         self.received_groups = 0
         self.received = 0
         self.session_context = session_context
@@ -281,6 +306,20 @@ class OntologyWindow(ttk.Frame):
             state="disabled",
         )
         self.check_clip_selection_button.pack(side="left", padx=(8, 0))
+        self.remove_member_button = ttk.Button(
+            clip_actions,
+            text="Scoate din grup",
+            command=self._remove_selected_member,
+            state="disabled",
+        )
+        self.remove_member_button.pack(side="left", padx=(8, 0))
+        self.move_member_button = ttk.Button(
+            clip_actions,
+            text="Mută în alt grup…",
+            command=self._move_selected_member,
+            state="disabled",
+        )
+        self.move_member_button.pack(side="left", padx=(8, 0))
         self.confirm_clip_selection_button = ttk.Button(
             clip_actions,
             text="Confirmă selecția",
@@ -288,20 +327,45 @@ class OntologyWindow(ttk.Frame):
             state="disabled",
         )
         self.confirm_clip_selection_button.pack(side="right")
-        self.clip_groups = ttk.Treeview(
-            self.clip_tab,
-            columns=("members", "score", "coverage"),
-            show="headings",
-            selectmode="extended",
-            height=6,
+        clip_list = ttk.Frame(self.clip_tab)
+        clip_list.pack(fill="x", pady=(0, 6))
+
+        picture_box = ttk.Frame(
+            clip_list,
+            width=CLIP_PICTURE_SIZE[0] + 8,
+            height=CLIP_PICTURE_SIZE[1] + 8,
         )
+        picture_box.pack_propagate(False)
+        picture_box.pack(side="right", padx=(8, 0))
+        self.clip_picture = ttk.Label(
+            picture_box,
+            anchor="center",
+            justify="center",
+            wraplength=CLIP_PICTURE_SIZE[0] - 20,
+        )
+        self.clip_picture.pack(fill="both", expand=True)
+
+        clip_scrollbar = ttk.Scrollbar(clip_list, orient="vertical")
+        clip_scrollbar.pack(side="right", fill="y")
+
+        self.clip_groups = ttk.Treeview(
+            clip_list,
+            columns=("members", "score", "coverage"),
+            show="tree headings",
+            selectmode="extended",
+            height=10,
+            yscrollcommand=clip_scrollbar.set,
+        )
+        clip_scrollbar.configure(command=self.clip_groups.yview)
         self.clip_groups.heading("members", text="Apariții")
         self.clip_groups.heading("score", text="Scor minim")
         self.clip_groups.heading("coverage", text="Acoperire minimă")
         self.clip_groups.column("members", width=620)
         self.clip_groups.column("score", width=90, anchor="center")
         self.clip_groups.column("coverage", width=120, anchor="center")
-        self.clip_groups.pack(fill="x", pady=(0, 6))
+        self.clip_groups.column("#0", width=28, stretch=False)
+        self.clip_groups.pack(side="left", fill="both", expand=True)
+        self._clear_clip_picture()
         self.clip_groups.bind(
             "<<TreeviewSelect>>", self._clip_selection_changed,
         )
@@ -556,6 +620,7 @@ class OntologyWindow(ttk.Frame):
                 else "disabled"
             )
         )
+        self._refresh_clip_edit_buttons()
 
     def _refresh_ontology_summary(self, *_args) -> None:
         text = self._ontology_summary_text
@@ -919,13 +984,62 @@ class OntologyWindow(ttk.Frame):
         self.clip_context = None
         for row in self.clip_groups.get_children():
             self.clip_groups.delete(row)
+        self._clear_clip_detail()
+        self._set_clip_check_buttons(False)
+        self.clip_groups.configure(selectmode="extended")
+        self.tabs.tab(self.clip_tab, state="disabled")
+
+    def _clear_clip_detail(self) -> None:
+        """Golește textul și imaginea apariției sau grupului ales."""
         self.clip_text.configure(state="normal")
         self.clip_text.delete("1.0", "end")
         self.clip_text.configure(state="disabled")
-        self.check_clip_selection_button.configure(state="disabled")
-        self.confirm_clip_selection_button.configure(state="disabled")
-        self.clip_groups.configure(selectmode="extended")
-        self.tabs.tab(self.clip_tab, state="disabled")
+        self._clear_clip_picture()
+
+    def _set_clip_check_buttons(self, enabled: bool) -> None:
+        """Verifică și Confirmă pornesc numai când există grupuri de verificat."""
+        self.check_clip_selection_button.configure(
+            state="normal" if enabled else "disabled",
+        )
+        self.confirm_clip_selection_button.configure(
+            state=(
+                "normal"
+                if enabled and self.on_clip_match_confirmation is not None
+                else "disabled"
+            ),
+        )
+
+    def _fill_clip_groups(
+            self,
+            proposals: ClipMatchProposals,
+            context: SessionContext,
+    ) -> None:
+        """Pune în listă un rând pentru fiecare grup și copiii lui.
+
+        La sfârșit vine secțiunea aparițiilor negrupate, dacă există.
+        """
+        group_rows = clip_group_rows(proposals, context)
+        for row, values in group_rows:
+            self.clip_groups.insert(
+                "", "end", iid=row, values=values, open=True,
+            )
+            group = proposals.groups[int(row)]
+            member_rows = clip_member_rows(group, int(row), context)
+            for member_row, member_values in member_rows:
+                self.clip_groups.insert(
+                    row, "end", iid=member_row, values=member_values,
+                )
+
+        ungrouped_rows = clip_ungrouped_rows(proposals, context)
+        if ungrouped_rows:
+            section_row, section_values = ungrouped_rows[0]
+            self.clip_groups.insert(
+                "", "end", iid=section_row, values=section_values, open=True,
+            )
+            for member_row, member_values in ungrouped_rows[1:]:
+                self.clip_groups.insert(
+                    section_row, "end", iid=member_row, values=member_values,
+                )
 
     def _propose_clip_groups(self) -> None:
         if (
@@ -975,17 +1089,280 @@ class OntologyWindow(ttk.Frame):
         Thread(target=run, daemon=True).start()
         self.poll_id = self.after(80, self._poll)
 
+    def _selected_group_rows(self) -> tuple[str, ...]:
+        """Pozițiile grupurilor atinse de selecție, în ordine crescătoare.
+
+        O apariție selectată numără ca grupul ei, iar un grup și apariții
+        din el selectate împreună dau un singur rând. Secțiunea aparițiilor
+        negrupate nu este grup și nu intră aici.
+        """
+        rows = []
+        for iid in self.clip_groups.selection():
+            if is_ungrouped_row(iid):
+                continue
+
+            group_row = iid.split(":", 1)[0]
+            if group_row not in rows:
+                rows.append(group_row)
+
+        rows.sort(key=int)
+        return tuple(rows)
+
     def _clip_selection_changed(self, _event=None) -> None:
-        selection = self.clip_groups.selection()
-        if not selection or self.clip_proposals is None:
+        self._refresh_clip_edit_buttons()
+        if self.clip_proposals is None:
             return
 
-        group = self.clip_proposals.groups[int(selection[0])]
+        selection = self.clip_groups.selection()
+        if len(selection) == 1 and is_ungrouped_row(selection[0]):
+            self._show_ungrouped_selection(selection[0])
+            return
+
+        rows = self._selected_group_rows()
+        if not rows:
+            return
+
+        group = self.clip_proposals.groups[int(rows[0])]
+        text = format_clip_group(group, self.clip_context)
+
+        member = self._selected_member()
+        if member is None:
+            self._show_clip_strip(group)
+        else:
+            frames = self.review.frames if self.review is not None else ()
+            frame = find_review_frame(frames, member.frame_id)
+            self._show_clip_picture(frame)
+            text = self._member_text(member, frame) + "\n\n" + text
+
+        self._set_clip_text(text)
+
+    def _set_clip_text(self, text: str) -> None:
         self.clip_text.configure(state="normal")
         self.clip_text.delete("1.0", "end")
-        self.clip_text.insert("1.0", format_clip_group(group, self.clip_context))
+        self.clip_text.insert("1.0", text)
         self.clip_text.configure(state="disabled")
         self.clip_text.yview_moveto(0.0)
+
+    def _show_ungrouped_selection(self, row: str) -> None:
+        """Cadrul și datele unei apariții negrupate, sau explicația secțiunii."""
+        ungrouped = self.clip_proposals.ungrouped
+        if ":" not in row:
+            self._clear_clip_picture()
+            self._set_clip_text(ungrouped_text(len(ungrouped)))
+            return
+
+        member = ungrouped[int(row.split(":", 1)[1])]
+        frames = self.review.frames if self.review is not None else ()
+        frame = find_review_frame(frames, member.frame_id)
+        self._show_clip_picture(frame)
+        self._set_clip_text(self._member_text(member, frame))
+
+    def _selected_member(self) -> MatchOccurrence | None:
+        """Apariția aleasă, dacă selecția este exact un rând-copil de grup."""
+        selection = self.clip_groups.selection()
+        if (
+                len(selection) != 1
+                or ":" not in selection[0]
+                or is_ungrouped_row(selection[0])
+        ):
+            return None
+
+        group_row, position = selection[0].split(":", 1)
+        group = self.clip_proposals.groups[int(group_row)]
+        return group.members[int(position)]
+
+    def _refresh_clip_edit_buttons(self) -> None:
+        """Editarea cere o apariție aleasă și nicio procesare în curs."""
+        enabled = (
+            not self.busy
+            and self.clip_proposals is not None
+            and self._selected_member() is not None
+        )
+        state = "normal" if enabled else "disabled"
+        self.remove_member_button.configure(state=state)
+        self.move_member_button.configure(state=state)
+
+    def _replace_clip_proposals(
+            self,
+            proposals: ClipMatchProposals,
+            select_row: str | None = None,
+    ) -> None:
+        """Pune în listă o propunere editată; contextul rămâne neschimbat."""
+        self.clip_proposals = proposals
+        for row in self.clip_groups.get_children():
+            self.clip_groups.delete(row)
+        self._fill_clip_groups(proposals, self.clip_context)
+        self._clear_clip_detail()
+        self._set_clip_check_buttons(bool(proposals.groups))
+        if select_row is not None:
+            self.clip_groups.selection_set(select_row)
+        self._refresh_clip_edit_buttons()
+
+    def _remove_selected_member(self) -> None:
+        """Scoate din grup apariția aleasă; separarea se scrie la confirmare."""
+        if self.busy or self.clip_proposals is None:
+            return
+
+        member = self._selected_member()
+        if member is None:
+            self.status.set("Alege o singură apariție din listă.")
+            return
+
+        row = self.clip_groups.selection()[0]
+        group_row, position = row.split(":", 1)
+        before = self.clip_proposals
+        try:
+            edited = remove_member(before, int(group_row), int(position))
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+
+        group_survived = len(edited.groups) == len(before.groups)
+        self._replace_clip_proposals(
+            edited, group_row if group_survived else None,
+        )
+
+        label = occurrence_label(self.clip_context, member)
+        message = f"Apariția {label} a fost scoasă din grup."
+        if not group_survived:
+            message += " Grupul a dispărut: rămăsese cu o singură apariție."
+        if not edited.groups:
+            message += (
+                " Nu mai există grupuri; separările nu se pot confirma "
+                "fără cel puțin un grup."
+            )
+        for item in edited.ungrouped:
+            if item.occurrence_iri == member.occurrence_iri:
+                message += " Apariția apare acum la „Apariții negrupate”."
+                break
+        message += self._pending_separations_text(edited)
+        self.status.set(message)
+
+    def _pending_separations_text(self, proposals: ClipMatchProposals) -> str:
+        return (
+            f" Separări în așteptare: {len(proposals.separations)} "
+            "(se scriu la confirmare)."
+        )
+
+    def _move_selected_member(self) -> None:
+        """Mută apariția aleasă în alt grup, ales dintr-o listă."""
+        if self.busy or self.clip_proposals is None:
+            return
+
+        member = self._selected_member()
+        if member is None:
+            self.status.set("Alege o singură apariție din listă.")
+            return
+
+        row = self.clip_groups.selection()[0]
+        group_row, position = row.split(":", 1)
+        before = self.clip_proposals
+
+        choices = []
+        for target_row, values in clip_group_rows(before, self.clip_context):
+            if target_row != group_row:
+                choices.append((target_row, values[0]))
+        if not choices:
+            self.status.set("Nu există alt grup în care să fie mutată apariția.")
+            return
+
+        label = occurrence_label(self.clip_context, member)
+        target_row = ask_target_group(
+            self,
+            "Mută în alt grup",
+            f"Alege grupul în care se mută apariția {label}.",
+            choices,
+            "Mută",
+        )
+        if target_row is None:
+            return
+
+        try:
+            edited = move_member(
+                before, int(group_row), int(position), int(target_row),
+            )
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+
+        target_index = None
+        for index, group in enumerate(edited.groups):
+            for candidate in group.members:
+                if candidate.occurrence_iri == member.occurrence_iri:
+                    target_index = index
+        self._replace_clip_proposals(edited, str(target_index))
+
+        message = f"Apariția {label} a fost mutată în grupul {target_index + 1}."
+        if len(edited.groups) < len(before.groups):
+            message += (
+                " Grupul de unde a plecat a dispărut; "
+                "numerotarea grupurilor s-a schimbat."
+            )
+        message += self._pending_separations_text(edited)
+        self.status.set(message)
+
+    def _clear_clip_picture(self) -> None:
+        self.clip_photo = None
+        self.clip_picture.configure(
+            image="",
+            text="Alege o apariție din listă pentru a vedea cadrul.",
+        )
+
+    def _put_clip_image(self, image, missing_text: str) -> None:
+        self.clip_photo = None
+        if image is None:
+            self.clip_picture.configure(image="", text=missing_text)
+            return
+
+        self.clip_photo = ImageTk.PhotoImage(image, master=self)
+        self.clip_picture.configure(image=self.clip_photo, text="")
+
+    def _show_clip_picture(self, frame: ReviewFrame | None) -> None:
+        preview = None
+        if frame is not None:
+            preview = frame_preview(frame.image_path, CLIP_PICTURE_SIZE)
+        self._put_clip_image(preview, "Imagine indisponibilă.")
+
+    def _show_clip_strip(self, group: MatchGroup) -> None:
+        """Toate aparițiile grupului într-o imagine, în ordinea cadrelor."""
+        frames = self.review.frames if self.review is not None else ()
+
+        items = []
+        for _, member in ordered_members(group, self.clip_context):
+            number = frame_number(self.clip_context, member)
+            if number is None:
+                label = "cadru necunoscut"
+            else:
+                label = f"cadrul {number}"
+
+            frame = find_review_frame(frames, member.frame_id)
+            path = frame.image_path if frame is not None else None
+            items.append((label, path))
+
+        strip = frames_strip(items, CLIP_PICTURE_SIZE)
+        self._put_clip_image(strip, "Imaginile grupului nu sunt disponibile.")
+
+    def _member_text(
+        self,
+        member: MatchOccurrence,
+        frame: ReviewFrame | None,
+    ) -> str:
+        label = occurrence_label(self.clip_context, member)
+        lines = [f"Apariția selectată · {label}"]
+
+        if frame is None:
+            lines.append("Cadrul nu este disponibil în revizie.")
+            return "\n".join(lines)
+
+        if frame.image_path is not None:
+            lines.append(f"Imagine: {frame.image_path.name}")
+
+        entity = entity_for_occurrence(frame, member)
+        if entity is None:
+            lines.append("Apariția nu a fost găsită în observația cadrului.")
+        else:
+            lines.append(entity_text(entity))
+        return "\n".join(lines)
 
     def _show_clip_check(self, check) -> None:
         """Afișează rezultatul verificării în locul textului grupului."""
@@ -1000,19 +1377,14 @@ class OntologyWindow(ttk.Frame):
                 check,
                 proposals,
                 context,
-                tuple(self.clip_groups.selection()),
+                self._selected_group_rows(),
                 CHECK_LABELS[check.status],
             )
         except Exception as exc:
             # Afișarea detaliilor nu trebuie să blocheze restul fluxului.
             text = f"Detaliile verificării nu au putut fi afișate: {exc}"
 
-        self.clip_text.configure(state="normal")
-        self.clip_text.delete("1.0", "end")
-        self.clip_text.insert("1.0", text)
-        self.clip_text.configure(state="disabled")
-        self.clip_text.yview_moveto(0.0)
-
+        self._set_clip_text(text)
 
     def _show_clip_groups(
             self,
@@ -1022,22 +1394,11 @@ class OntologyWindow(ttk.Frame):
         self._clear_clip_groups()
         self.clip_proposals = proposals
         self.clip_context = context
-
-        for row, values in clip_group_rows(proposals, context):
-            self.clip_groups.insert("", "end", iid=row, values=values)
+        self._fill_clip_groups(proposals, context)
 
         self.tabs.tab(self.clip_tab, state="normal")
         self.tabs.select(self.clip_tab)
-
-        if proposals.groups:
-            self.check_clip_selection_button.configure(state="normal")
-            self.confirm_clip_selection_button.configure(
-                state=(
-                    "normal"
-                    if self.on_clip_match_confirmation is not None
-                    else "disabled"
-                ),
-            )
+        self._set_clip_check_buttons(bool(proposals.groups))
 
         if not proposals.groups:
             return (
@@ -1057,7 +1418,7 @@ class OntologyWindow(ttk.Frame):
             return
 
         proposals = self.clip_proposals
-        selection = self.clip_groups.selection()
+        selection = self._selected_group_rows()
         if not selection:
             self.status.set("Alege cel puțin un grup din listă.")
             return
@@ -1108,8 +1469,7 @@ class OntologyWindow(ttk.Frame):
         self.generating = True
         self._refresh_action_buttons()
         self.tabs.tab(self.review_tab, state="disabled")
-        self.check_clip_selection_button.configure(state="disabled")
-        self.confirm_clip_selection_button.configure(state="disabled")
+        self._set_clip_check_buttons(False)
         self.clip_groups.configure(selectmode="none")
         self.status.set("Se verifică împreună grupurile selectate.")
 
@@ -1204,14 +1564,7 @@ class OntologyWindow(ttk.Frame):
             self.generating = False
             self.tabs.tab(self.review_tab, state="normal")
             self.clip_groups.configure(selectmode="extended")
-            self.check_clip_selection_button.configure(state="normal")
-            self.confirm_clip_selection_button.configure(
-                state=(
-                    "normal"
-                    if self.on_clip_match_confirmation is not None
-                    else "disabled"
-                ),
-            )
+            self._set_clip_check_buttons(True)
             self._refresh_action_buttons()
 
             if kind == "clip_selection_error":

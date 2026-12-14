@@ -1,7 +1,8 @@
 """Verificarea și confirmarea grupurilor propuse pentru un clip."""
 
+import json
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -22,6 +23,7 @@ from session_context.identity.clip_matching.matcher import (
 )
 from session_context.identity.clip_matching.scoring import CandidateScore
 from session_context.identity.graph import (
+    CTX,
     object_for_occurrence,
     record_identity_decision,
 )
@@ -30,6 +32,7 @@ from session_context.identity.resolution.confirmation import (
     apply_clip_match_confirmation,
     prepare_clip_match_confirmation,
 )
+from session_context.identity.resolution.editing import remove_member
 from session_context.identity.resolution.reasoning import (
     ClipMatchProposals,
     clip_match_snapshot,
@@ -220,6 +223,22 @@ class ClipReasoningTest(unittest.TestCase):
                 minimum_score=0.70,
                 minimum_coverage=0.50,
             )
+
+    def test_proposals_list_every_occurrence_of_the_clip(self):
+        proposals = self.propose()
+
+        listed = set()
+        for item in proposals.occurrences:
+            listed.add(item.occurrence_iri)
+        self.assertEqual({self.a, self.b, self.c, self.d}, listed)
+
+    def test_an_occurrence_outside_every_group_is_ungrouped(self):
+        proposals = self.propose()
+
+        ungrouped = []
+        for item in proposals.ungrouped:
+            ungrouped.append(item.occurrence_iri)
+        self.assertEqual([self.d], ungrouped)
 
     def test_groups_are_proposed_when_no_decision_blocks_a_pair(self):
         proposals = self.propose()
@@ -442,6 +461,165 @@ class ClipReasoningTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "s-au schimbat după verificare"):
             self.apply(prepared)
+
+
+    # --- separări la confirmare ----------------------------------------
+
+    def recorded_pairs(self, outcome):
+        graph = self.context.identities
+        pairs = []
+        for decision in graph.subjects(CTX.identityOutcome, Literal(outcome)):
+            left = graph.value(decision, CTX.leftOccurrence, any=False)
+            right = graph.value(decision, CTX.rightOccurrence, any=False)
+            pairs.append(frozenset((left, right)))
+        return pairs
+
+    def position_of(self, group, occurrence):
+        for position, member in enumerate(group.members):
+            if member.occurrence_iri == occurrence:
+                return position
+        raise AssertionError("Apariția nu este în grup.")
+
+    def test_removed_member_is_confirmed_as_a_separation(self):
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = self.proposals_for(group)
+        edited = remove_member(
+            proposals, 0, self.position_of(group, self.c),
+        )
+        before = self.stored_quads()
+
+        prepared = self.prepare(edited, edited.groups[0])
+
+        self.assertEqual("compatible", prepared.check.status)
+        # O decizie same_object (a-b) și două different_objects (a-c, b-c).
+        self.assertEqual(3, len(prepared.decision_iris))
+        self.assertEqual(before, self.stored_quads())
+
+        decisions = self.apply(prepared)
+
+        self.assertEqual(prepared.decision_iris, decisions)
+        first = object_for_occurrence(self.context, self.a)
+        self.assertIsNotNone(first)
+        self.assertEqual(first, object_for_occurrence(self.context, self.b))
+        self.assertIsNone(object_for_occurrence(self.context, self.c))
+        self.assertCountEqual(
+            [frozenset((self.a, self.c)), frozenset((self.b, self.c))],
+            self.recorded_pairs("different_objects"),
+        )
+
+        graph = self.context.identities
+        for decision in decisions:
+            if graph.value(decision, CTX.identityOutcome) != Literal(
+                "different_objects"
+            ):
+                continue
+            self.assertEqual(
+                Literal("operator"), graph.value(decision, CTX.decidedBy),
+            )
+            justification = json.loads(
+                str(graph.value(decision, CTX.justification))
+            )
+            self.assertEqual(
+                {"method": "clip-match-review-v1", "text": "Verificat manual."},
+                justification,
+            )
+
+    def test_separation_already_recorded_is_not_repeated(self):
+        self.record_decision(self.a, self.c, "different_objects")
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        # Perechea apare în sens invers față de decizia existentă.
+        proposals = replace(
+            self.proposals_for(group), separations=((self.c, self.a),),
+        )
+
+        prepared = self.prepare(proposals, group)
+        self.apply(prepared)
+
+        # Doar decizia same_object a-b este nouă.
+        self.assertEqual(1, len(prepared.decision_iris))
+        self.assertEqual(
+            [frozenset((self.a, self.c))],
+            self.recorded_pairs("different_objects"),
+        )
+
+    def test_separation_contradicting_the_selected_group_is_refused(self):
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = replace(
+            self.proposals_for(group), separations=((self.a, self.c),),
+        )
+
+        with self.assertRaisesRegex(
+            ValueError, "contrazice o decizie de obiecte diferite",
+        ):
+            self.prepare(proposals, group)
+
+        self.assertEqual([], self.recorded_pairs("different_objects"))
+
+    def test_occurrences_of_the_same_object_cannot_be_separated(self):
+        tracked = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", tracked)
+        group = self.group_of(self.link(self.c, self.d, 0.9))
+        proposals = replace(
+            self.proposals_for(group), separations=((self.a, self.b),),
+        )
+
+        with self.assertRaisesRegex(ValueError, "deja asociate aceluiași obiect"):
+            self.prepare(proposals, group)
+
+    def test_incompatible_selection_writes_no_separation(self):
+        self.record_decision(self.a, self.c, "different_objects")
+        self.cache = ReasoningCache()
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = replace(
+            self.proposals_for(group), separations=((self.b, self.d),),
+        )
+
+        prepared = self.prepare(proposals, group)
+
+        self.assertEqual("incompatible", prepared.check.status)
+        self.assertEqual(frozenset(), prepared.additions)
+        self.assertEqual((), prepared.decision_iris)
+
+    def test_manual_link_is_recorded_without_a_score(self):
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+        proposals = self.proposals_for(group)
+        # Scos din mijloc, b lasă între a și c o legătură făcută de expert.
+        edited = remove_member(
+            proposals, 0, self.position_of(group, self.b),
+        )
+
+        prepared = self.prepare(edited, edited.groups[0])
+        self.apply(prepared)
+
+        graph = self.context.identities
+        same_object = []
+        for decision in prepared.decision_iris:
+            if graph.value(decision, CTX.identityOutcome) == Literal("same_object"):
+                same_object.append(decision)
+        self.assertEqual(1, len(same_object))
+
+        justification = json.loads(
+            str(graph.value(same_object[0], CTX.justification))
+        )
+        self.assertIsNone(justification["score"])
+        self.assertEqual(0.0, justification["coverage"])
+        self.assertEqual(
+            object_for_occurrence(self.context, self.a),
+            object_for_occurrence(self.context, self.c),
+        )
+        self.assertIsNone(object_for_occurrence(self.context, self.b))
 
 
 if __name__ == "__main__":
