@@ -9,6 +9,7 @@ from gui.ontology.clip_match_result import (
     clip_group_rows,
     clip_member_rows,
     clip_ungrouped_rows,
+    confirmation_text,
     entity_for_occurrence,
     find_review_frame,
     format_clip_group,
@@ -196,6 +197,7 @@ class ClipMatchResultTest(unittest.TestCase):
         self.assertIn("legătură făcută de expert", text)
         self.assertNotIn("None", text)
         self.assertNotIn("scor minim", text)
+        self.assertNotIn("doar legăturile evaluate automat", text)
 
     def test_detail_keeps_scores_for_the_scored_links_of_an_edited_group(self):
         group, left, right = make_group()
@@ -211,6 +213,38 @@ class ClipMatchResultTest(unittest.TestCase):
         self.assertIn("scor minim 1.00 · acoperire minimă 0.67", text)
         self.assertIn("scor 1.00 · acoperire 0.67", text)
         self.assertIn("legătură făcută de expert", text)
+        self.assertIn(
+            "(doar legăturile evaluate automat; 1 făcută de expert)", text,
+        )
+
+    def test_detail_counts_several_links_made_by_the_expert(self):
+        group, left, right = make_group()
+        second = occurrence("c", "frame-3")
+        third = occurrence("d", "frame-4")
+        group = MatchGroup(
+            members=(left, right, second, third),
+            links=(
+                group.links[0],
+                make_manual_link(right, second),
+                make_manual_link(right, third),
+            ),
+        )
+        context = make_context([left, right, second, third])
+
+        text = format_clip_group(group, context)
+
+        self.assertIn(
+            "(doar legăturile evaluate automat; 2 făcute de expert)", text,
+        )
+
+    def test_detail_adds_no_note_when_every_link_has_a_score(self):
+        group, left, right = make_group()
+        context = make_context([left, right])
+
+        text = format_clip_group(group, context)
+
+        self.assertIn("scor minim", text)
+        self.assertNotIn("doar legăturile evaluate automat", text)
 
 
 def make_review_frame(frame_id, entities):
@@ -379,3 +413,19 @@ class UngroupedRowsTest(unittest.TestCase):
 
         self.assertIn("Apariții negrupate · 2", text)
         self.assertIn("indivizi separați", text)
+
+    def test_confirmation_text_gives_every_count(self):
+        text = confirmation_text(4, 2, 1, 3)
+
+        self.assertIn("same_object (apariții din același grup): 4", text)
+        self.assertIn("different_objects (separări): 2", text)
+        self.assertIn("neselectate (nu se înregistrează): 1", text)
+        self.assertIn("negrupate (rămân obiecte separate): 3", text)
+        self.assertTrue(text.endswith("Înregistrezi deciziile?"))
+
+    def test_confirmation_text_explains_the_scope_of_separations(self):
+        with_separations = confirmation_text(1, 2, 0, 0)
+        without_separations = confirmation_text(1, 0, 0, 0)
+
+        self.assertIn("toate separările din propunere", with_separations)
+        self.assertNotIn("toate separările", without_separations)

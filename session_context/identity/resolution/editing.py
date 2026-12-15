@@ -14,6 +14,18 @@ from ..clip_matching.matcher import MatchCandidate, MatchOccurrence
 from ..clip_matching.scoring import CandidateScore
 from .reasoning import ClipMatchProposals
 
+SAME_FRAME_MESSAGE = "Aparițiile din același cadru nu pot fi același obiect."
+
+def group_index_of(
+    proposals: ClipMatchProposals,
+    occurrence: MatchOccurrence,
+) -> int | None:
+    """Poziția grupului care conține apariția dată, sau None."""
+    for index, group in enumerate(proposals.groups):
+        for member in group.members:
+            if member.occurrence_iri == occurrence.occurrence_iri:
+                return index
+    return None
 
 def _group_at(proposals: ClipMatchProposals, group_index: int) -> MatchGroup:
     if not 0 <= group_index < len(proposals.groups):
@@ -150,9 +162,7 @@ def _require_compatible(
     """Refuză o apariție într-un grup cu membru din același cadru sau separat."""
     for member in target.members:
         if member.frame_id == moved.frame_id:
-            raise ValueError(
-                "Aparițiile din același cadru nu pot fi același obiect."
-            )
+            raise ValueError(SAME_FRAME_MESSAGE)
         if _separation_pair(moved, member) in proposals.separations:
             raise ValueError(
                 "Apariția a fost despărțită anterior de un membru al grupului."
@@ -211,6 +221,64 @@ def move_member(
         target_index = to_index - 1
 
     return _add_member(after_removal, target_index, moved)
+
+def add_member(
+    proposals: ClipMatchProposals,
+    occurrence: MatchOccurrence,
+    to_index: int,
+) -> ClipMatchProposals:
+    """Adaugă unui grup o apariție care nu este în niciun grup.
+
+    Apariția se leagă de grup printr-o legătură manuală. Se refuză adăugarea
+    într-un grup care are un membru din același cadru sau de care apariția
+    a fost deja despărțită. Indicii grupurilor nu se schimbă.
+    """
+    if group_index_of(proposals, occurrence) is not None:
+        raise ValueError("Apariția este deja într-un grup.")
+
+    target = _group_at(proposals, to_index)
+    _require_compatible(proposals, occurrence, target)
+    return _add_member(proposals, to_index, occurrence)
+
+def create_group(
+    proposals: ClipMatchProposals,
+    occurrences: tuple[MatchOccurrence, ...],
+) -> ClipMatchProposals:
+    """Face un grup nou din apariții care nu sunt în niciun grup.
+
+    Grupul nou se adaugă la sfârșitul listei, deci indicii celorlalte
+    grupuri nu se schimbă. Aparițiile se leagă între ele prin legături
+    manuale. Se refuză dacă sunt mai puțin de două, dacă una este deja
+    într-un grup, dacă două sunt din același cadru sau dacă două au fost
+    despărțite anterior.
+    """
+    if len(occurrences) < 2:
+        raise ValueError("Un grup are cel puțin două apariții.")
+
+    seen = []
+    for occurrence in occurrences:
+        if occurrence.occurrence_iri in seen:
+            raise ValueError("Aceeași apariție a fost aleasă de două ori.")
+        seen.append(occurrence.occurrence_iri)
+        if group_index_of(proposals, occurrence) is not None:
+            raise ValueError("Apariția este deja într-un grup.")
+
+    for position, left in enumerate(occurrences):
+        for right in occurrences[position + 1:]:
+            if left.frame_id == right.frame_id:
+                raise ValueError(SAME_FRAME_MESSAGE)
+            if _separation_pair(left, right) in proposals.separations:
+                raise ValueError(
+                    "Două dintre apariții au fost despărțite anterior."
+                )
+
+    ordered = list(occurrences)
+    ordered.sort(key=lambda item: str(item.occurrence_iri))
+    members = tuple(ordered)
+
+    links = _connected_links(members, ())
+    group = MatchGroup(members=members, links=links)
+    return replace(proposals, groups=proposals.groups + (group,))
 
 def merge_groups(
     proposals: ClipMatchProposals,
