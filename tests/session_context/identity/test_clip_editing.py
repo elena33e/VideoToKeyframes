@@ -11,6 +11,9 @@ from session_context.identity.clip_matching.matcher import (
 )
 from session_context.identity.clip_matching.scoring import CandidateScore
 from session_context.identity.resolution.editing import (
+    add_member,
+    create_group,
+    group_index_of,
     merge_groups,
     move_member,
     remove_member,
@@ -92,6 +95,220 @@ class UngroupedTest(unittest.TestCase):
         self.assertEqual(merged.ungrouped, (fifth,))
         self.assertEqual(removed.occurrences, listed)
         self.assertEqual(removed.ungrouped, (self.a, self.b, fifth))
+
+
+class AddMemberTest(unittest.TestCase):
+    def setUp(self):
+        self.a = occurrence("a", "frame-1")
+        self.b = occurrence("b", "frame-2")
+        self.c = occurrence("c", "frame-3")
+        self.d = occurrence("d", "frame-4")
+        self.twin = occurrence("t", "frame-1")
+        self.first = MatchGroup(
+            members=(self.a, self.b), links=(scored_link(self.a, self.b),),
+        )
+        self.second = MatchGroup(
+            members=(self.d,), links=(),
+        )
+        self.listed = (self.a, self.b, self.c, self.d, self.twin)
+        self.proposals = make_proposals(
+            [self.first, self.second], occurrences=self.listed,
+        )
+
+    def test_an_ungrouped_occurrence_joins_the_group(self):
+        result = add_member(self.proposals, self.c, 0)
+
+        group = result.groups[0]
+        self.assertEqual(group.members, (self.a, self.b, self.c))
+        self.assertEqual(len(group.links), 2)
+        self.assertEqual(group.links[0], self.first.links[0])
+        manual = group.links[1]
+        self.assertIsNone(manual.score)
+        self.assertEqual(manual.coverage, 0.0)
+        self.assertEqual(manual.comparisons, ())
+        self.assertNotIn(self.c, result.ungrouped)
+
+    def test_the_other_groups_and_the_separations_stay_the_same(self):
+        result = add_member(self.proposals, self.c, 0)
+
+        self.assertIs(result.groups[1], self.second)
+        self.assertEqual(result.separations, self.proposals.separations)
+        self.assertEqual(result.occurrences, self.listed)
+
+    def test_the_original_proposals_are_not_changed(self):
+        add_member(self.proposals, self.c, 0)
+
+        self.assertEqual(self.proposals.groups[0].members, (self.a, self.b))
+        self.assertIn(self.c, self.proposals.ungrouped)
+
+    def test_an_occurrence_from_the_same_frame_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            add_member(self.proposals, self.twin, 0)
+
+        self.assertIn("același cadru", str(caught.exception))
+
+    def test_an_occurrence_separated_from_a_member_is_refused(self):
+        proposals = make_proposals(
+            [self.first],
+            separations=((self.a.occurrence_iri, self.c.occurrence_iri),),
+            occurrences=self.listed,
+        )
+
+        with self.assertRaises(ValueError) as caught:
+            add_member(proposals, self.c, 0)
+
+        self.assertIn("despărțită", str(caught.exception))
+
+    def test_an_occurrence_already_in_a_group_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            add_member(self.proposals, self.a, 1)
+
+        self.assertIn("deja într-un grup", str(caught.exception))
+
+    def test_an_unknown_group_is_refused(self):
+        with self.assertRaises(ValueError):
+            add_member(self.proposals, self.c, 5)
+
+    def test_a_removed_member_cannot_be_added_back_to_the_same_group(self):
+        group = MatchGroup(
+            members=(self.a, self.b, self.c),
+            links=(scored_link(self.a, self.b), scored_link(self.b, self.c)),
+        )
+        proposals = make_proposals([group], occurrences=self.listed)
+        removed = remove_member(proposals, 0, 2)
+
+        with self.assertRaises(ValueError):
+            add_member(removed, self.c, 0)
+
+
+class CreateGroupTest(unittest.TestCase):
+    def setUp(self):
+        self.a = occurrence("a", "frame-1")
+        self.b = occurrence("b", "frame-2")
+        self.c = occurrence("c", "frame-3")
+        self.d = occurrence("d", "frame-4")
+        self.e = occurrence("e", "frame-5")
+        self.twin = occurrence("t", "frame-3")
+        self.first = MatchGroup(
+            members=(self.a, self.b), links=(scored_link(self.a, self.b),),
+        )
+        self.listed = (self.a, self.b, self.c, self.d, self.e, self.twin)
+        self.proposals = make_proposals([self.first], occurrences=self.listed)
+
+    def test_a_new_group_is_added_at_the_end(self):
+        result = create_group(self.proposals, (self.c, self.d))
+
+        self.assertEqual(len(result.groups), 2)
+        self.assertIs(result.groups[0], self.first)
+        self.assertEqual(result.groups[1].members, (self.c, self.d))
+
+    def test_members_are_sorted_by_iri(self):
+        result = create_group(self.proposals, (self.e, self.c, self.d))
+
+        self.assertEqual(result.groups[1].members, (self.c, self.d, self.e))
+
+    def test_the_occurrences_are_linked_by_manual_links(self):
+        result = create_group(self.proposals, (self.c, self.d, self.e))
+
+        links = result.groups[1].links
+        self.assertEqual(len(links), 2)
+        for link in links:
+            self.assertIsNone(link.score)
+            self.assertEqual(link.coverage, 0.0)
+            self.assertEqual(link.comparisons, ())
+
+    def test_the_created_group_leaves_the_ungrouped_list(self):
+        result = create_group(self.proposals, (self.c, self.d))
+
+        self.assertEqual(result.ungrouped, (self.e, self.twin))
+
+    def test_separations_and_occurrences_stay_the_same(self):
+        result = create_group(self.proposals, (self.c, self.d))
+
+        self.assertEqual(result.separations, self.proposals.separations)
+        self.assertEqual(result.occurrences, self.listed)
+
+    def test_the_original_proposals_are_not_changed(self):
+        create_group(self.proposals, (self.c, self.d))
+
+        self.assertEqual(len(self.proposals.groups), 1)
+        self.assertIn(self.c, self.proposals.ungrouped)
+
+    def test_fewer_than_two_occurrences_are_refused(self):
+        with self.assertRaises(ValueError):
+            create_group(self.proposals, ())
+        with self.assertRaises(ValueError):
+            create_group(self.proposals, (self.c,))
+
+    def test_an_occurrence_already_grouped_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            create_group(self.proposals, (self.a, self.c))
+
+        self.assertIn("deja într-un grup", str(caught.exception))
+
+    def test_the_same_occurrence_twice_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            create_group(self.proposals, (self.c, self.c))
+
+        self.assertIn("de două ori", str(caught.exception))
+
+    def test_two_occurrences_from_the_same_frame_are_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            create_group(self.proposals, (self.c, self.d, self.twin))
+
+        self.assertIn("același cadru", str(caught.exception))
+
+    def test_two_separated_occurrences_are_refused(self):
+        proposals = make_proposals(
+            [self.first],
+            separations=((self.c.occurrence_iri, self.d.occurrence_iri),),
+            occurrences=self.listed,
+        )
+
+        with self.assertRaises(ValueError) as caught:
+            create_group(proposals, (self.d, self.e, self.c))
+
+        self.assertIn("despărțite", str(caught.exception))
+
+    def test_separated_occurrences_from_a_removed_member_cannot_regroup(self):
+        group = MatchGroup(
+            members=(self.a, self.b, self.c),
+            links=(scored_link(self.a, self.b), scored_link(self.b, self.c)),
+        )
+        proposals = make_proposals([group], occurrences=self.listed)
+        removed = remove_member(proposals, 0, 2)
+
+        with self.assertRaises(ValueError):
+            create_group(removed, (self.c, self.a))
+
+
+class GroupIndexOfTest(unittest.TestCase):
+    def setUp(self):
+        self.a = occurrence("a", "frame-1")
+        self.b = occurrence("b", "frame-2")
+        self.c = occurrence("c", "frame-3")
+        self.d = occurrence("d", "frame-4")
+        first = MatchGroup(
+            members=(self.a, self.b), links=(scored_link(self.a, self.b),),
+        )
+        second = MatchGroup(
+            members=(self.c, self.d), links=(scored_link(self.c, self.d),),
+        )
+        self.proposals = make_proposals([first, second])
+
+    def test_finds_the_group_holding_the_occurrence(self):
+        self.assertEqual(group_index_of(self.proposals, self.a), 0)
+        self.assertEqual(group_index_of(self.proposals, self.d), 1)
+
+    def test_an_occurrence_outside_every_group_has_no_index(self):
+        stranger = occurrence("e", "frame-5")
+
+        self.assertIsNone(group_index_of(self.proposals, stranger))
+
+    def test_the_index_follows_the_merged_group(self):
+        merged = merge_groups(self.proposals, 0, 1)
+
+        self.assertEqual(group_index_of(merged, self.d), 0)
 
 
 class RemoveMemberTest(unittest.TestCase):

@@ -369,6 +369,8 @@ class ClipReasoningTest(unittest.TestCase):
 
         self.assertEqual("compatible", prepared.check.status)
         self.assertEqual(2, len(prepared.decision_iris))
+        self.assertEqual(2, prepared.pair_count)
+        self.assertEqual(0, prepared.separation_count)
         self.assertEqual(before, self.stored_quads())
 
         decisions = self.apply(prepared)
@@ -410,6 +412,8 @@ class ClipReasoningTest(unittest.TestCase):
         self.assertEqual("incompatible", prepared.check.status)
         self.assertEqual(frozenset(), prepared.additions)
         self.assertEqual((), prepared.decision_iris)
+        self.assertEqual(0, prepared.pair_count)
+        self.assertEqual(0, prepared.separation_count)
         with self.assertRaisesRegex(ValueError, "selecție compatibilă"):
             self.apply(prepared)
 
@@ -439,6 +443,8 @@ class ClipReasoningTest(unittest.TestCase):
         prepared = self.prepare(proposals, group)
 
         self.assertEqual((), prepared.decision_iris)
+        self.assertEqual(0, prepared.pair_count)
+        self.assertEqual(0, prepared.separation_count)
         self.assertEqual((), self.apply(prepared))
 
     def test_group_cannot_unite_two_tracked_objects(self):
@@ -496,6 +502,8 @@ class ClipReasoningTest(unittest.TestCase):
         self.assertEqual("compatible", prepared.check.status)
         # O decizie same_object (a-b) și două different_objects (a-c, b-c).
         self.assertEqual(3, len(prepared.decision_iris))
+        self.assertEqual(1, prepared.pair_count)
+        self.assertEqual(2, prepared.separation_count)
         self.assertEqual(before, self.stored_quads())
 
         decisions = self.apply(prepared)
@@ -540,6 +548,8 @@ class ClipReasoningTest(unittest.TestCase):
 
         # Doar decizia same_object a-b este nouă.
         self.assertEqual(1, len(prepared.decision_iris))
+        self.assertEqual(1, prepared.pair_count)
+        self.assertEqual(0, prepared.separation_count)
         self.assertEqual(
             [frozenset((self.a, self.c))],
             self.recorded_pairs("different_objects"),

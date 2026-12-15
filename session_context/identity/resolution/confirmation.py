@@ -28,6 +28,8 @@ class PreparedClipMatchConfirmation:
     check: IdentityGraphCheck
     additions: frozenset[Triple] = frozenset()
     decision_iris: tuple[URIRef, ...] = ()
+    pair_count: int = 0
+    separation_count: int = 0
 
 
 def _stage_identity_pairs(
@@ -216,6 +218,8 @@ def prepare_clip_match_confirmation(
         check,
         separation_additions | pair_additions,
         separation_iris + pair_iris,
+        pair_count=len(pair_iris),
+        separation_count=len(separation_iris),
     )
 
 

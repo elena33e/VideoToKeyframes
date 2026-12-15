@@ -264,6 +264,34 @@ def ungrouped_text(count: int) -> str:
         "separați. Alege una pentru a vedea cadrul și datele ei."
     )
 
+def confirmation_text(
+    pair_count: int,
+    separation_count: int,
+    unselected_group_count: int,
+    ungrouped_count: int,
+) -> str:
+    """Ce se înregistrează la confirmare, arătat înainte de scriere."""
+    lines = [
+        "Se vor înregistra în contextul sesiunii:",
+        "",
+        f"Decizii same_object (apariții din același grup): {pair_count}",
+        f"Decizii different_objects (separări): {separation_count}",
+    ]
+    if separation_count > 0:
+        lines.append(
+            "Se scriu toate separările din propunere, nu doar cele ale "
+            "grupurilor selectate."
+        )
+    lines.append(
+        f"Grupuri propuse, neselectate (nu se înregistrează): "
+        f"{unselected_group_count}"
+    )
+    lines.append(
+        f"Apariții negrupate (rămân obiecte separate): {ungrouped_count}"
+    )
+    lines.append("")
+    lines.append("Înregistrezi deciziile?")
+    return "\n".join(lines)
 
 def find_review_frame(
     frames: Iterable[ReviewFrame],
@@ -387,6 +415,15 @@ def format_clip_check(
     return "\n".join(lines)
 
 
+def _manual_link_count(group: MatchGroup) -> int:
+    """Câte legături din grup sunt făcute de expert, adică fără scor."""
+    count = 0
+    for link in group.links:
+        if link.score is None:
+            count += 1
+    return count
+
+
 def format_clip_group(group: MatchGroup, context: SessionContext) -> str:
     minimum_score, minimum_coverage = group_minimums(group)
     if minimum_score is None or minimum_coverage is None:
@@ -400,6 +437,16 @@ def format_clip_group(group: MatchGroup, context: SessionContext) -> str:
             f"scor minim {minimum_score:.2f} · "
             f"acoperire minimă {minimum_coverage:.2f}"
         )
+        # Minimul se calculează doar pe legăturile cu scor; spunem asta când
+        # grupul are și legături făcute de expert.
+        manual_count = _manual_link_count(group)
+        if manual_count == 1:
+            summary += " (doar legăturile evaluate automat; 1 făcută de expert)"
+        elif manual_count > 1:
+            summary += (
+                " (doar legăturile evaluate automat; "
+                f"{manual_count} făcute de expert)"
+            )
 
     lines = [
         summary,
