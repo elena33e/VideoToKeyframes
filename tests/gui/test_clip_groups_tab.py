@@ -713,9 +713,10 @@ class ClipGroupsTabTest(unittest.TestCase):
         with patch(
             "gui.ontology.window.messagebox.askyesno", return_value=True,
         ):
-            message = self.window._finish_clip_confirmation(prepared)
+            message, level = self.window._finish_clip_confirmation(prepared)
 
         self.assertIn("Decizii înregistrate", message)
+        self.assertEqual(level, "success")
         self.assertIsNone(self.window.clip_proposals)
         self.assertEqual(self.window.clip_history, [])
         self.assertEqual(self.undo_state(), "disabled")

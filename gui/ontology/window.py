@@ -96,6 +96,16 @@ CLIP_MINIMUM_SCORE = 0.70
 CLIP_MINIMUM_COVERAGE = 0.50
 CLIP_PICTURE_SIZE = (420, 300)
 BUSY_MESSAGE = "Așteaptă finalizarea procesării curente."
+
+# Nivelurile mesajului de stare: (fundal, text). Fără nivel, culorile implicite.
+STATUS_SUCCESS = "success"
+STATUS_WARNING = "warning"
+STATUS_ERROR = "error"
+STATUS_COLORS = {
+    STATUS_SUCCESS: ("#d4edda", "#155724"),
+    STATUS_WARNING: ("#fff3cd", "#856404"),
+    STATUS_ERROR: ("#f8d7da", "#721c24"),
+}
 PROVIDERS = {
     "openai": ("OPENAI", DEFAULT_OPENAI_MODEL, OpenAIClient),
     "claude": ("ANTHROPIC", DEFAULT_CLAUDE_MODEL, ClaudeClient),
@@ -251,7 +261,10 @@ class OntologyWindow(ttk.Frame):
         self.model = tk.StringVar(master=self)
         self.batch_size = tk.StringVar(master=self, value=str(MAX_BATCH_SIZE))
         self.reasoner = tk.StringVar(master=self, value=engine)
+        self.status_labels: dict[tk.Label, tuple[str, str]] = {}
         self.status = tk.StringVar(master=self, value="Alege ontologia și motorul de verificare.")
+        # O scriere directă în self.status lasă mesajul fără culoare.
+        self.status.trace_add("write", self._status_written)
         self.events = Queue()
         self.stop = Event()
         self.review: OntologyReview | None = None
@@ -301,6 +314,8 @@ class OntologyWindow(ttk.Frame):
         clip_actions.pack(fill="x", pady=(0, 4))
         clip_edit_actions = ttk.Frame(self.clip_tab)
         clip_edit_actions.pack(fill="x", pady=(0, 8))
+
+        self._status_label(self.clip_tab, lines=3).pack(fill="x", pady=(0, 6))
         self.propose_clip_button = ttk.Button(
             clip_actions,
             text="Propune grupuri",
@@ -422,6 +437,7 @@ class OntologyWindow(ttk.Frame):
             state="disabled",
         )
         self.tabs.insert("end", self.clip_tab)
+        self._status_label(self.review_tab).pack(fill="x", padx=8, pady=(8, 0))
 
         if session_data is None:
             self._file_field(
@@ -519,8 +535,8 @@ class OntologyWindow(ttk.Frame):
             sticky="e",
             pady=12,
         )
-        ttk.Label(self, textvariable=self.status, wraplength=800).pack(
-            anchor="w", fill="x", pady=(8, 0)
+        self._status_label(form).grid(
+            row=7, column=0, columnspan=3, sticky="ew",
         )
         self._set_default_model()
         if self.verified_ontology is not None:
@@ -541,10 +557,56 @@ class OntologyWindow(ttk.Frame):
         self._refresh_ontology_summary()
         self._refresh_action_buttons()
 
+    def _status_label(self, parent: tk.Misc, lines: int = 2) -> tk.Label:
+        """Eticheta mesajului de stare a unei file, cu loc rezervat.
+
+        Toate etichetele urmează același self.status; se vede cea din fila
+        deschisă. Locul rezervat pentru `lines` rânduri împiedică mutarea
+        celorlalte elemente când mesajul apare sau dispare.
+        """
+        label = tk.Label(
+            parent,
+            textvariable=self.status,
+            anchor="nw",
+            justify="left",
+            height=lines,
+        )
+
+        def follow_width(event: tk.Event) -> None:
+            label.configure(wraplength=max(event.width - 8, 200))
+
+        label.bind("<Configure>", follow_width)
+
+
+        def forget(event: tk.Event) -> None:
+            if event.widget is label:
+                self.status_labels.pop(label, None)
+
+        label.bind("<Destroy>", forget)
+        self.status_labels[label] = (
+            label.cget("background"), label.cget("foreground"),
+        )
+
+        return label
+
+    def _status_written(self, *_arguments) -> None:
+        self._show_status_level(None)
+
+    def _show_status_level(self, level: str | None) -> None:
+        """Colorează etichetele după nivel; fără nivel, culorile implicite."""
+        for label, defaults in self.status_labels.items():
+            colors = STATUS_COLORS.get(level, defaults)
+            label.configure(background=colors[0], foreground=colors[1])
+
+    def _set_status(self, message: str, level: str | None = None) -> None:
+        """Pune mesajul de stare, colorat după nivel."""
+        self.status.set(message)
+        self._show_status_level(level)
+
     def _build_ontology_tab(self) -> None:
         panel = self.ontology_tab
         panel.columnconfigure(1, weight=1)
-        panel.rowconfigure(4, weight=1)
+        panel.rowconfigure(5, weight=1)
 
         self._file_field(
             panel,
@@ -588,13 +650,17 @@ class OntologyWindow(ttk.Frame):
         )
         self.force_ontology_button.pack(side="left", padx=8)
 
+        self._status_label(panel).grid(
+            row=3, column=0, columnspan=3, sticky="ew", pady=(0, 6),
+        )
+
         self.ontology_check_status = ttk.Label(
             panel,
             text=self._ontology_summary_text,
             wraplength=850,
         )
         self.ontology_check_status.grid(
-            row=3,
+            row=4,
             column=0,
             columnspan=3,
             sticky="ew",
@@ -608,7 +674,7 @@ class OntologyWindow(ttk.Frame):
             height=12,
         )
         self.ontology_check_details.grid(
-            row=4,
+            row=5,
             column=0,
             columnspan=3,
             sticky="nsew",
@@ -728,7 +794,7 @@ class OntologyWindow(ttk.Frame):
 
     def _start_ontology_check(self, *, force: bool = False) -> None:
         if self.busy:
-            self.status.set(BUSY_MESSAGE)
+            self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return
 
         try:
@@ -842,7 +908,7 @@ class OntologyWindow(ttk.Frame):
 
     def _start(self) -> None:
         if self.busy:
-            self.status.set(BUSY_MESSAGE)
+            self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return
 
         if not self._can_populate():
@@ -1107,7 +1173,7 @@ class OntologyWindow(ttk.Frame):
 
     def _propose_clip_groups(self) -> None:
         if self.busy:
-            self.status.set(BUSY_MESSAGE)
+            self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return
 
         if self.review is None or self.get_population_state is None:
@@ -1126,7 +1192,7 @@ class OntologyWindow(ttk.Frame):
                 )
             snapshot = snapshot_session_context(context)
         except Exception as exc:
-            self.status.set(str(exc))
+            self._set_status(str(exc), STATUS_ERROR)
             return
 
         ontology_source = self.review.ontology_source
@@ -1343,7 +1409,7 @@ class OntologyWindow(ttk.Frame):
 
         message = "Ultima editare a fost anulată."
         message += self._pending_separations_text(previous)
-        self.status.set(message)
+        self._set_status(message, STATUS_SUCCESS)
 
     def _remove_selected_member(self) -> None:
         """Scoate din grup apariția aleasă; separarea se scrie la confirmare."""
@@ -1352,7 +1418,7 @@ class OntologyWindow(ttk.Frame):
 
         member = self._selected_member()
         if member is None:
-            self.status.set("Alege o singură apariție din listă.")
+            self._set_status("Alege o singură apariție din listă.", STATUS_WARNING)
             return
 
         row = self.clip_groups.selection()[0]
@@ -1361,7 +1427,7 @@ class OntologyWindow(ttk.Frame):
         try:
             edited = remove_member(before, int(group_row), int(position))
         except ValueError as exc:
-            self.status.set(str(exc))
+            self._set_status(str(exc), STATUS_WARNING)
             return
 
         group_survived = len(edited.groups) == len(before.groups)
@@ -1383,7 +1449,7 @@ class OntologyWindow(ttk.Frame):
                 message += " Apariția apare acum la „Apariții negrupate”."
                 break
         message += self._pending_separations_text(edited)
-        self.status.set(message)
+        self._set_status(message, STATUS_SUCCESS)
 
     def _pending_separations_text(self, proposals: ClipMatchProposals) -> str:
         return (
@@ -1398,7 +1464,7 @@ class OntologyWindow(ttk.Frame):
 
         member = self._selected_member()
         if member is None:
-            self.status.set("Alege o singură apariție din listă.")
+            self._set_status("Alege o singură apariție din listă.", STATUS_WARNING)
             return
 
         row = self.clip_groups.selection()[0]
@@ -1407,7 +1473,10 @@ class OntologyWindow(ttk.Frame):
 
         candidates = self._group_choices(group_row)
         if not candidates:
-            self.status.set("Nu există alt grup în care să fie mutată apariția.")
+            self._set_status(
+                "Nu există alt grup în care să fie mutată apariția.",
+                STATUS_WARNING,
+            )
             return
 
         label = occurrence_label(self.clip_context, member)
@@ -1417,9 +1486,10 @@ class OntologyWindow(ttk.Frame):
 
         choices, results, reasons = self._allowed_choices(candidates, move_to)
         if not choices:
-            self.status.set(
+            self._set_status(
                 f"Apariția {label} nu poate fi mutată în niciun alt grup. "
-                + " ".join(reasons)
+                + " ".join(reasons),
+                STATUS_WARNING,
             )
             return
 
@@ -1444,7 +1514,7 @@ class OntologyWindow(ttk.Frame):
                 "numerotarea grupurilor s-a schimbat."
             )
         message += self._pending_separations_text(edited)
-        self.status.set(message)
+        self._set_status(message, STATUS_SUCCESS)
 
     def _merge_selected_group(self) -> None:
         """Unește grupul ales cu un alt grup, ales dintr-o listă."""
@@ -1453,13 +1523,13 @@ class OntologyWindow(ttk.Frame):
 
         group_index = self._selected_group_index()
         if group_index is None:
-            self.status.set("Alege un singur grup din listă.")
+            self._set_status("Alege un singur grup din listă.", STATUS_WARNING)
             return
 
         before = self.clip_proposals
         candidates = self._group_choices(str(group_index))
         if not candidates:
-            self.status.set("Nu există alt grup cu care să fie unit.")
+            self._set_status("Nu există alt grup cu care să fie unit.", STATUS_WARNING)
             return
 
         def merge_with(index: int) -> ClipMatchProposals:
@@ -1467,9 +1537,10 @@ class OntologyWindow(ttk.Frame):
 
         choices, results, reasons = self._allowed_choices(candidates, merge_with)
         if not choices:
-            self.status.set(
+            self._set_status(
                 f"Grupul {group_index + 1} nu poate fi unit cu niciun alt grup. "
-                + " ".join(reasons)
+                + " ".join(reasons),
+                STATUS_WARNING,
             )
             return
 
@@ -1495,7 +1566,7 @@ class OntologyWindow(ttk.Frame):
             f"în grupul {kept_index + 1}. Numerotarea grupurilor s-a schimbat."
         )
         message += self._pending_separations_text(edited)
-        self.status.set(message)
+        self._set_status(message, STATUS_SUCCESS)
 
     def _add_selected_ungrouped(self) -> None:
         """Adaugă apariția negrupată aleasă unui grup, ales dintr-o listă."""
@@ -1504,13 +1575,19 @@ class OntologyWindow(ttk.Frame):
 
         member = self._selected_ungrouped_member()
         if member is None:
-            self.status.set("Alege o singură apariție negrupată din listă.")
+            self._set_status(
+                "Alege o singură apariție negrupată din listă.",
+                STATUS_WARNING,
+            )
             return
 
         before = self.clip_proposals
         candidates = self._group_choices()
         if not candidates:
-            self.status.set("Nu există niciun grup în care să fie adăugată apariția.")
+            self._set_status(
+                "Nu există niciun grup în care să fie adăugată apariția.",
+                STATUS_WARNING,
+            )
             return
 
         label = occurrence_label(self.clip_context, member)
@@ -1520,9 +1597,10 @@ class OntologyWindow(ttk.Frame):
 
         choices, results, reasons = self._allowed_choices(candidates, add_to)
         if not choices:
-            self.status.set(
+            self._set_status(
                 f"Apariția {label} nu poate fi adăugată în niciun grup. "
-                + " ".join(reasons)
+                + " ".join(reasons),
+                STATUS_WARNING,
             )
             return
 
@@ -1543,7 +1621,7 @@ class OntologyWindow(ttk.Frame):
 
         message = f"Apariția {label} a fost adăugată în grupul {target_index + 1}."
         message += self._pending_separations_text(edited)
-        self.status.set(message)
+        self._set_status(message, STATUS_SUCCESS)
 
     def _group_selected_ungrouped(self) -> None:
         """Face un grup nou din aparițiile negrupate alese."""
@@ -1552,13 +1630,16 @@ class OntologyWindow(ttk.Frame):
 
         members = self._selected_ungrouped_members()
         if len(members) < 2:
-            self.status.set("Alege cel puțin două apariții negrupate din listă.")
+            self._set_status(
+                "Alege cel puțin două apariții negrupate din listă.",
+                STATUS_WARNING,
+            )
             return
 
         try:
             edited = create_group(self.clip_proposals, members)
         except ValueError as exc:
-            self.status.set(str(exc))
+            self._set_status(str(exc), STATUS_WARNING)
             return
 
         new_index = len(edited.groups) - 1
@@ -1568,7 +1649,7 @@ class OntologyWindow(ttk.Frame):
             f"Grup nou din {len(members)} apariții: grupul {new_index + 1}."
         )
         message += self._pending_separations_text(edited)
-        self.status.set(message)
+        self._set_status(message, STATUS_SUCCESS)
 
     def _clear_clip_picture(self) -> None:
         self.clip_photo = None
@@ -1679,7 +1760,7 @@ class OntologyWindow(ttk.Frame):
 
     def _verify_selected_clip_groups(self, *, confirm: bool = False) -> None:
         if self.busy:
-            self.status.set(BUSY_MESSAGE)
+            self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return
 
         if (
@@ -1692,7 +1773,7 @@ class OntologyWindow(ttk.Frame):
         proposals = self.clip_proposals
         selection = self._selected_group_rows()
         if not selection:
-            self.status.set("Alege cel puțin un grup din listă.")
+            self._set_status("Alege cel puțin un grup din listă.", STATUS_WARNING)
             return
 
         selected = []
@@ -1717,7 +1798,10 @@ class OntologyWindow(ttk.Frame):
                 return
 
             if not actor.strip() or not justification.strip():
-                self.status.set("Completează autorul și justificarea deciziei.")
+                self._set_status(
+                    "Completează autorul și justificarea deciziei.",
+                    STATUS_WARNING,
+                )
                 return
 
         try:
@@ -1733,7 +1817,7 @@ class OntologyWindow(ttk.Frame):
                 )
             snapshot = snapshot_session_context(context)
         except Exception as exc:
-            self.status.set(str(exc))
+            self._set_status(str(exc), STATUS_ERROR)
             return
 
         ontology_source = self.review.ontology_source
@@ -1778,11 +1862,11 @@ class OntologyWindow(ttk.Frame):
     def _finish_clip_confirmation(
             self,
             prepared: PreparedClipMatchConfirmation,
-    ) -> str:
+    ) -> tuple[str, str | None]:
         if prepared.check.status != "compatible":
             self._show_clip_check(prepared.check)
-            return f"Confirmare blocată · {CHECK_LABELS[prepared.check.status]}."
-
+            message = f"Confirmare blocată · {CHECK_LABELS[prepared.check.status]}."
+            return message, STATUS_WARNING
 
         if prepared.pair_count + prepared.separation_count > 0:
             selected_count = len(self._selected_group_rows())
@@ -1796,25 +1880,28 @@ class OntologyWindow(ttk.Frame):
             if not messagebox.askyesno(
                     "Confirmă grupurile", summary, parent=self,
             ):
-                return "Confirmare anulată · nu s-a înregistrat nimic."
-        
+                message = "Confirmare anulată · nu s-a înregistrat nimic."
+                return message, STATUS_WARNING
+
         try:
             if self.on_clip_match_confirmation is None:
                 raise ValueError("Contextul activ nu este disponibil.")
             decisions = self.on_clip_match_confirmation(prepared)
         except Exception as exc:
-            return f"Deciziile nu au fost înregistrate. {exc}"
+            message = f"Deciziile nu au fost înregistrate. {exc}"
+            return message, STATUS_ERROR
 
         if not decisions:
-            return "Asocierile selectate erau deja înregistrate."
+            return "Asocierile selectate erau deja înregistrate.", None
 
         # Deciziile schimbă sesiunea, deci propunerile curente nu mai sunt valabile.
         self._clear_clip_groups()
         self.tabs.tab(self.clip_tab, state="normal")
-        return (
+        message = (
             f"Decizii înregistrate în contextul sesiunii · {len(decisions)}. "
             "Regenerează propunerile."
         )
+        return message, STATUS_SUCCESS
 
 
     def _poll(self) -> None:
@@ -1835,12 +1922,14 @@ class OntologyWindow(ttk.Frame):
             self.tabs.tab(self.review_tab, state="normal")
             self._refresh_action_buttons()
 
+            level = None
             if kind == "clip_groups_error":
                 message = f"Grupurile nu au putut fi calculate. {payload}"
+                level = STATUS_ERROR
             else:
                 message = self._show_clip_groups(*payload)
 
-            self.status.set(message)
+            self._set_status(message, level)
             return
 
         if kind in {
@@ -1854,15 +1943,17 @@ class OntologyWindow(ttk.Frame):
             self._set_clip_check_buttons(True)
             self._refresh_action_buttons()
 
+            level = None
             if kind == "clip_selection_error":
                 message = f"Selecția nu a putut fi verificată. {payload}"
+                level = STATUS_ERROR
             elif kind == "clip_selection_done":
                 message = f"Selecție verificată · {CHECK_LABELS[payload.status]}."
                 self._show_clip_check(payload)
             else:
-                message = self._finish_clip_confirmation(payload)
+                message, level = self._finish_clip_confirmation(payload)
 
-            self.status.set(message)
+            self._set_status(message, level)
             return
 
         if kind == "progress":
