@@ -3,7 +3,7 @@
 Nu se creează o fereastră Tk: metodele OntologyWindow sunt legate de un
 obiect simplu, iar LLM-ul și reasonerul sunt înlocuite cu variante false.
 """
-
+import io
 import types
 import unittest
 from queue import Empty, Queue
@@ -293,6 +293,18 @@ class GeneratePipelineTest(unittest.TestCase):
         self.assertEqual(["error"], event_kinds(events))
         self.assertEqual("ontologie lipsă", events[0][1])
         self.assertEqual(threads_before, active_count())
+
+    def test_unencodable_console_does_not_break_generation(self):
+        """Un print eșuat (consolă cp1252, ca în CI) nu oprește generarea."""
+        window = make_window(FakeReasoningCache())
+        console = io.TextIOWrapper(
+            io.BytesIO(), encoding="cp1252", errors="strict"
+        )
+
+        with patch("sys.stdout", console):
+            events = run_generate(window, make_reports(BATCHES))
+
+        self.assertEqual("done", event_kinds(events)[-1])
 
     def test_no_reports_gives_only_done(self):
         window = make_window(FakeReasoningCache())

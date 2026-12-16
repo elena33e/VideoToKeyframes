@@ -228,7 +228,15 @@ def ontology_description(
 
 def _log_timp(message: str) -> None:  # MASURARE
     moment = datetime.now().strftime("%H:%M:%S.%f")[:-3]  # MASURARE
-    print(f"[timp {moment}] {message}", flush=True)  # MASURARE
+    line = f"[timp {moment}] {message}"  # MASURARE
+    try:  # MASURARE
+        print(line, flush=True)  # MASURARE
+    except UnicodeEncodeError:  # MASURARE
+        # Consolă fără diacritice (de exemplu cp1252 în CI).  # MASURARE
+        print(line.encode("ascii", "replace").decode("ascii"), flush=True)  # MASURARE
+    except (OSError, ValueError):  # MASURARE
+        # Un log de măsurare nu trebuie să oprească generarea.  # MASURARE
+        pass  # MASURARE
 # MASURARE
 # MASURARE
 class OntologyWindow(ttk.Frame):
