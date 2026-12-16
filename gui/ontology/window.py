@@ -2,7 +2,9 @@
 
 import json
 import os
+import time  # MASURARE
 import tkinter as tk
+from datetime import datetime  # MASURARE
 from pathlib import Path
 from queue import (
     Empty,
@@ -224,6 +226,11 @@ def ontology_description(
     return summary, "\n".join(lines), color
 
 
+def _log_timp(message: str) -> None:  # MASURARE
+    moment = datetime.now().strftime("%H:%M:%S.%f")[:-3]  # MASURARE
+    print(f"[timp {moment}] {message}", flush=True)  # MASURARE
+# MASURARE
+# MASURARE
 class OntologyWindow(ttk.Frame):
     def __init__(
             self,
@@ -979,6 +986,72 @@ class OntologyWindow(ttk.Frame):
         ).start()
         self.poll_id = self.after(80, self._poll)
 
+    def _verify_batch(
+            self,
+            ontology_source: OntologySource,
+            frames: list,
+            engine: str,
+    ) -> None:
+        """Verifică logic cadrele unui lot, în ordinea din raport."""
+        verify_total = 0.0  # MASURARE
+        for index, frame in enumerate(frames, start=1):
+            if self.stop.is_set():
+                break
+
+            self.events.put((
+                "reasoning_started",
+                (frame.analysis_id, index, len(frames), engine),
+            ))
+            frame_started = time.perf_counter()  # MASURARE
+            status = "eroare"  # MASURARE
+            try:
+                check = self.reasoning_cache.verify(
+                    ontology_source,
+                    frame.graph,
+                    engine=engine,
+                )
+            except Exception as exc:
+                result = (frame.analysis_id, None, str(exc))
+            else:
+                status = str(check.get("status"))  # MASURARE
+                result = (frame.analysis_id, check, None)
+            frame_seconds = time.perf_counter() - frame_started  # MASURARE
+            verify_total += frame_seconds  # MASURARE
+            _log_timp(  # MASURARE
+                f"{engine} {str(frame.analysis_id)[:8]} "  # MASURARE
+                f"({index}/{len(frames)}): "  # MASURARE
+                f"{frame_seconds:.2f}s, {status}"  # MASURARE
+            )  # MASURARE
+
+            # Raportul publicat nu este modificat de lucrător.
+            self.events.put(("reasoning_result", result))
+        _log_timp(f"{engine} lot: {verify_total:.2f}s")  # MASURARE
+
+    def _verify_queued_batches(
+            self,
+            ontology_source: OntologySource,
+            engine: str,
+            batches: Queue,
+    ) -> None:
+        """Verifică loturile publicate, pe măsură ce sosesc în coadă."""
+        batch_number = 0  # MASURARE
+        while True:
+            wait_started = time.perf_counter()  # MASURARE
+            frames = batches.get()
+            wait_seconds = time.perf_counter() - wait_started  # MASURARE
+            if frames is None:
+                _log_timp(  # MASURARE
+                    f"worker: așteptare finală {wait_seconds:.2f}s"  # MASURARE
+                )  # MASURARE
+                break
+
+            batch_number += 1  # MASURARE
+            _log_timp(  # MASURARE
+                f"worker: lot {batch_number} primit după "  # MASURARE
+                f"{wait_seconds:.2f}s de așteptare"  # MASURARE
+            )  # MASURARE
+            self._verify_batch(ontology_source, frames, engine)
+
     def _generate(
             self,
             source: dict[str, Any] | Path,
@@ -990,6 +1063,13 @@ class OntologyWindow(ttk.Frame):
             *,
             engine: str = "hermit",
     ) -> None:
+        run_started = time.perf_counter()  # MASURARE
+        llm_total = 0.0  # MASURARE
+        batch_count = 0  # MASURARE
+        batches: Queue = Queue()
+        verifier: Thread | None = None
+        failure: str | None = None
+
         try:
             session = (
                 json.loads(source.read_text(encoding="utf-8-sig"))
@@ -1035,44 +1115,65 @@ class OntologyWindow(ttk.Frame):
                 context=context,
             )
 
+            _log_timp(  # MASURARE
+                f"pregătire: {time.perf_counter() - run_started:.2f}s"  # MASURARE
+            )  # MASURARE
+            # Verificarea logică a lotului n rulează în paralel cu
+            # apelul LLM pentru lotul n+1.
+            verifier = Thread(
+                daemon=True,
+                target=self._verify_queued_batches,
+                args=(ontology_source, engine, batches),
+            )
+            verifier.start()
+
             while not self.stop.is_set():
+                llm_started = time.perf_counter()  # MASURARE
                 report = next(reports, None)
+                llm_seconds = time.perf_counter() - llm_started  # MASURARE
+                llm_total += llm_seconds  # MASURARE
                 if report is None:
+                    _log_timp(  # MASURARE
+                        f"LLM: generator încheiat după {llm_seconds:.2f}s"  # MASURARE
+                    )  # MASURARE
                     break
 
+                batch_count += 1  # MASURARE
+                build_started = time.perf_counter()  # MASURARE
                 frames = build_review_frames(
                     session, report, review_ontology=review_ontology
                 )
+                build_seconds = time.perf_counter() - build_started  # MASURARE
+                _log_timp(  # MASURARE
+                    f"LLM lot {batch_count}: {llm_seconds:.2f}s; "  # MASURARE
+                    f"build_review_frames: {build_seconds:.2f}s "  # MASURARE
+                    f"({len(frames)} cadre)"  # MASURARE
+                )  # MASURARE
                 # Interfața primește grafurile înainte de verificarea logică.
                 self.events.put((
                     "batch",
                     (frames, report, ontology_source, engine),
                 ))
-
-                for index, frame in enumerate(frames, start=1):
-                    if self.stop.is_set():
-                        break
-
-                    self.events.put((
-                        "reasoning_started",
-                        (frame.analysis_id, index, len(frames), engine),
-                    ))
-                    try:
-                        check = self.reasoning_cache.verify(
-                            ontology_source,
-                            frame.graph,
-                            engine=engine,
-                        )
-                    except Exception as exc:
-                        result = (frame.analysis_id, None, str(exc))
-                    else:
-                        result = (frame.analysis_id, check, None)
-
-                    # Raportul publicat nu este modificat de lucrător.
-                    self.events.put(("reasoning_result", result))
+                batches.put(frames)
 
         except Exception as exc:
-            self.events.put(("error", str(exc)))
+            failure = str(exc)
+
+        generation_finished = time.perf_counter()  # MASURARE
+        # Evenimentul final apare abia după ce lucrătorul a terminat
+        # verificările deja puse în coadă.
+        batches.put(None)
+        if verifier is not None:
+            verifier.join()
+
+        _log_timp(  # MASURARE
+            f"TOTAL {time.perf_counter() - run_started:.2f}s; "  # MASURARE
+            f"suma LLM {llm_total:.2f}s; "  # MASURARE
+            f"coadă după ultimul lot LLM: "  # MASURARE
+            f"{time.perf_counter() - generation_finished:.2f}s"  # MASURARE
+        )  # MASURARE
+        if failure is not None:
+            self.events.put(("error", failure))
         else:
             self.events.put(("done", None))
 
@@ -1979,7 +2080,6 @@ class OntologyWindow(ttk.Frame):
                 self.review.pack(fill="both", expand=True)
                 self.tabs.tab(self.review_tab, state="normal")
                 self.tabs.select(self.review_tab)
-                self.tabs.tab(self.clip_tab, state="normal")
                 self._refresh_action_buttons()
             else:
                 self.review.add_frames(frames)
@@ -2026,6 +2126,11 @@ class OntologyWindow(ttk.Frame):
                 self.review.finish_automatic_checks()
 
             self._refresh_action_buttons()
+
+            # Fila de grupuri redevine utilizabilă abia după ce popularea
+            # și verificările din fundal s-au încheiat.
+            if self.review is not None:
+                self.tabs.tab(self.clip_tab, state="normal")
 
             if kind == "error":
 
