@@ -1,8 +1,6 @@
-"""Compararea caracteristicilor de identitate ale două apariții."""
+"""Citirea caracteristicilor unei apariții din observațiile sesiunii."""
 
-from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Literal as StatusLiteral
 from unicodedata import normalize
 
 from rdflib import (
@@ -22,22 +20,9 @@ from ..models import SessionContext
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
 
-ComparisonStatus = StatusLiteral["unchanged", "different", "unknown"]
-ComparisonReason = StatusLiteral[
-    "same_value",
-    "different_values",
-    "missing",
-    "uncertain",
-    "multiple_values",
-]
-
 
 def _text(value: str) -> str:
     return " ".join(normalize("NFC", value).split())
-
-
-def _name(value: str) -> str:
-    return _text(value).casefold()
 
 
 @dataclass(frozen=True)
@@ -46,37 +31,6 @@ class CharacteristicEvidence:
     name: str
     value: str
     uncertain: bool | None
-
-
-@dataclass(frozen=True)
-class CharacteristicComparison:
-    name: str
-    left: tuple[CharacteristicEvidence, ...]
-    right: tuple[CharacteristicEvidence, ...]
-    status: ComparisonStatus
-    reason: ComparisonReason
-
-
-@dataclass(frozen=True)
-class OccurrenceComparison:
-    left_occurrence_iri: URIRef
-    right_occurrence_iri: URIRef
-    characteristics: tuple[CharacteristicComparison, ...]
-
-    @property
-    def requires_confirmation(self) -> bool:
-        return any(
-            item.status == "different"
-            for item in self.characteristics
-        )
-
-    @property
-    def has_comparable_evidence(self) -> bool:
-        return any(
-            item.status != "unknown"
-            for item in self.characteristics
-        )
-
 
 def characteristics_for_occurrence(
     context: SessionContext,
@@ -161,89 +115,3 @@ def characteristics_for_occurrence(
         ))
 
     return tuple(result)
-
-
-def compare_occurrences(
-    context: SessionContext,
-    left_occurrence_iri: str | URIRef,
-    right_occurrence_iri: str | URIRef,
-    *,
-    identity_names: Collection[str],
-) -> OccurrenceComparison:
-    """Compară valorile descrise; nu stabilește singură identitatea."""
-    if isinstance(identity_names, str):
-        raise ValueError(
-            "identity_names trebuie să fie o colecție de nume."
-        )
-
-    if not identity_names or any(
-        not isinstance(name, str) or not _name(name)
-        for name in identity_names
-    ):
-        raise ValueError(
-            "Specifică cel puțin o caracteristică de identitate."
-        )
-
-    names = sorted({_name(name) for name in identity_names})
-
-    left_iri = URIRef(left_occurrence_iri)
-    right_iri = URIRef(right_occurrence_iri)
-
-    if left_iri == right_iri:
-        raise ValueError("Compară două apariții distincte.")
-
-    left = characteristics_for_occurrence(context, left_iri)
-    right = characteristics_for_occurrence(context, right_iri)
-
-    comparisons = []
-
-    for name in names:
-        left_items = tuple(
-            item for item in left if _name(item.name) == name
-        )
-        right_items = tuple(
-            item for item in right if _name(item.name) == name
-        )
-
-        status: ComparisonStatus
-        reason: ComparisonReason
-
-        if not left_items or not right_items:
-            status, reason = "unknown", "missing"
-
-        elif any(
-            item.uncertain is not False
-            for item in (*left_items, *right_items)
-        ):
-            status, reason = "unknown", "uncertain"
-
-        else:
-            left_values = {
-                _text(item.value) for item in left_items
-            }
-            right_values = {
-                _text(item.value) for item in right_items
-            }
-
-            if len(left_values) != 1 or len(right_values) != 1:
-                status, reason = "unknown", "multiple_values"
-
-            elif left_values == right_values:
-                status, reason = "unchanged", "same_value"
-
-            else:
-                status, reason = "different", "different_values"
-
-        comparisons.append(CharacteristicComparison(
-            name=name,
-            left=left_items,
-            right=right_items,
-            status=status,
-            reason=reason,
-        ))
-
-    return OccurrenceComparison(
-        left_occurrence_iri=left_iri,
-        right_occurrence_iri=right_iri,
-        characteristics=tuple(comparisons),
-    )

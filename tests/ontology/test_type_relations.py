@@ -1,21 +1,43 @@
 """Teste pentru căi între clase, fără raționator OWL sau apeluri AI."""
 
 import unittest
+from hashlib import sha256
+from pathlib import Path
 
+from rdflib import Graph
 from rdflib.namespace import (
     OWL,
     RDFS,
 )
 
+from ontology.reader import OntologySource
 from ontology.type_relations import (
     ClassRelationIndex,
     RELATIONS_VERSION,
 )
-from tests.ontology.test_ontology_alignment import (
-    NS,
-    make_source,
-)
 
+
+NS = "https://example.test/a#"
+
+
+def make_source(body, namespace=NS):
+    content = (
+        f"@prefix ex: <{namespace}> .\n"
+        "@prefix owl: <http://www.w3.org/2002/07/owl#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        "@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n"
+        "@prefix obo: <http://www.geneontology.org/formats/oboInOwl#> .\n"
+        + body
+    )
+
+    return OntologySource(
+        path=Path("synthetic.ttl").resolve(),
+        graph=Graph().parse(data=content, format="turtle"),
+        rdf_format="turtle",
+        source_sha256=sha256(
+            content.encode("utf-8")
+        ).hexdigest(),
+    )
 
 DECLARATIONS = """
 ex:A a owl:Class .

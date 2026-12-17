@@ -37,7 +37,9 @@ from session_context.persistence import (
     load_session_context,
     save_session_context,
 )
-from session_context.characteristics.comparison import compare_occurrences
+from session_context.characteristics.comparison import (
+    characteristics_for_occurrence,
+)
 from session_context.store import SessionStore
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
@@ -515,174 +517,76 @@ class SessionIdentityTest(unittest.TestCase):
             if uncertain is not None:
                 graph.add((node, CTX.uncertain, Literal(uncertain)))
 
-    def compare(self, names=("culoare",)):
-        return compare_occurrences(
-            self.context,
+    def test_characteristics_are_read_with_name_value_and_marker(self):
+        self._set_characteristics(
             self.a,
-            self.b,
-            identity_names=names,
+            ("culoare", "albastru", False),
+            ("formă", "rotundă", None),
         )
 
-    def test_comparison_reports_difference_with_evidence(self):
-        result = self.compare()
+        result = characteristics_for_occurrence(self.context, self.a)
 
-        self.assertTrue(result.requires_confirmation)
-        self.assertTrue(result.has_comparable_evidence)
+        self.assertEqual(2, len(result))
 
-        item = result.characteristics[0]
-        self.assertEqual("different", item.status)
-        self.assertEqual("albastru", item.left[0].value)
-        self.assertEqual("roșu", item.right[0].value)
-
+        first = result[0]
+        self.assertEqual("culoare", first.name)
+        self.assertEqual("albastru", first.value)
+        self.assertIs(False, first.uncertain)
         self.assertIn(
-            (self.a, CTX.characteristics, item.left[0].iri),
+            (self.a, CTX.characteristics, first.iri),
             self.context.observations,
         )
 
-    def test_comparison_normalizes_spacing_and_unicode(self):
-        self._set_characteristics(
-            self.a, ("  FORMĂ ", " ovală ", False)
-        )
-        self._set_characteristics(
-            self.b, ("forma\u0306", "ovala\u0306", False)
-        )
+        second = result[1]
+        self.assertEqual("formă", second.name)
+        self.assertEqual("rotundă", second.value)
+        self.assertIsNone(second.uncertain)
 
-        result = self.compare(("formă",))
-
-        self.assertEqual(
-            "unchanged", result.characteristics[0].status
-        )
-        self.assertFalse(result.requires_confirmation)
-        self.assertTrue(result.has_comparable_evidence)
-
-    def test_comparison_missing_values_are_unknown(self):
-        self._set_characteristics(self.b)
-        result = self.compare()
-
-        self.assertEqual("missing", result.characteristics[0].reason)
-        self.assertFalse(result.requires_confirmation)
-        self.assertFalse(result.has_comparable_evidence)
-
-    def test_comparison_uncertain_values_are_unknown(self):
-        for marker in (True, None):
-            with self.subTest(marker=marker):
-                self._set_characteristics(
-                    self.b, ("culoare", "roșu", marker)
-                )
-                result = self.compare()
-
-                self.assertEqual(
-                    "uncertain", result.characteristics[0].reason
-                )
-                self.assertFalse(result.requires_confirmation)
-                self.assertFalse(result.has_comparable_evidence)
-
-    def test_comparison_conflicting_duplicate_values_are_unknown(self):
-        self._set_characteristics(
-            self.a,
-            ("culoare", "albastru", False),
-            ("culoare", "verde", False),
-        )
-
-        result = self.compare()
-
-        self.assertEqual(
-            "multiple_values", result.characteristics[0].reason
-        )
-        self.assertFalse(result.requires_confirmation)
-
-    def test_comparison_uses_only_selected_identity_characteristics(self):
-        self._set_characteristics(
-            self.a,
-            ("culoare", "albastru", False),
-            ("poziție", "stânga", False),
-        )
-        self._set_characteristics(
-            self.b,
-            ("culoare", "albastru", False),
-            ("poziție", "dreapta", False),
-        )
-
-        result = self.compare()
-
-        self.assertEqual(1, len(result.characteristics))
-        self.assertEqual(
-            "unchanged", result.characteristics[0].status
-        )
-        self.assertFalse(result.requires_confirmation)
-
-    def test_comparison_preserves_case_sensitive_markings(self):
-        self._set_characteristics(
-            self.a, ("marcaj", "AB", False)
-        )
-        self._set_characteristics(
-            self.b, ("marcaj", "ab", False)
-        )
-
-        self.assertTrue(
-            self.compare(("marcaj",)).requires_confirmation
-        )
-
-    def test_comparison_does_not_modify_observations_or_decisions(self):
+    def test_characteristics_do_not_modify_observations_or_decisions(self):
         self.confirm(self.a, self.b)
         before = set(
             self.context.dataset.quads((None, None, None, None))
         )
 
-        self.compare()
+        characteristics_for_occurrence(self.context, self.a)
 
         self.assertEqual(
             before,
             set(self.context.dataset.quads((None, None, None, None))),
         )
 
-    def test_comparison_rejects_invalid_inputs(self):
-        for names in ((), (" ",), "culoare"):
-            with self.subTest(names=names):
-                with self.assertRaises(ValueError):
-                    self.compare(names)
+    def test_unknown_occurrence_is_rejected(self):
+        with self.assertRaises(ValueError):
+            characteristics_for_occurrence(
+                self.context,
+                URIRef("urn:test:unknown"),
+            )
 
-        for right in (self.a, URIRef("urn:test:unknown")):
-            with self.subTest(right=right):
-                with self.assertRaises(ValueError):
-                    compare_occurrences(
-                        self.context,
-                        self.a,
-                        right,
-                        identity_names=("culoare",),
-                    )
-
-    def test_uncertain_entity_does_not_invalidate_clear_characteristics(self):
+    def test_invalid_uncertainty_marker_is_rejected(self):
         self._set_characteristics(
-            self.b, ("culoare", "albastru", False)
+            self.a, ("culoare", "albastru", False)
         )
+        node = URIRef(f"{self.a}/comparison-test/0")
         self.context.observations.set((
-            self.b, CTX.uncertain, Literal(True)
+            node, CTX.uncertain, Literal("da")
         ))
 
-        result = self.compare()
+        with self.assertRaises(ValueError):
+            characteristics_for_occurrence(self.context, self.a)
 
-        self.assertEqual(
-            "unchanged", result.characteristics[0].status
-        )
-        self.assertFalse(result.requires_confirmation)
+    def test_legacy_features_are_not_characteristics(self):
+        self._set_characteristics(self.a)
+        self.context.observations.add((
+            self.a,
+            CTX.features,
+            Literal("culoare albastră"),
+        ))
 
-    def test_legacy_features_do_not_become_certain_characteristics(self):
-        for occurrence in (self.a, self.b):
-            self._set_characteristics(occurrence)
-            self.context.observations.add((
-                occurrence,
-                CTX.features,
-                Literal("culoare albastră"),
-            ))
+        result = characteristics_for_occurrence(self.context, self.a)
 
-        result = self.compare()
+        self.assertEqual((), result)
 
-        self.assertEqual(
-            "unknown", result.characteristics[0].status
-        )
-        self.assertFalse(result.requires_confirmation)
-        self.assertFalse(result.has_comparable_evidence)
+
 
 
 if __name__ == "__main__":
