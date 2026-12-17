@@ -17,7 +17,7 @@ from ontology_population.population_graphs import (
 )
 from ontology_population.review import build_review_frames
 from ontology_population.revision import GraphRevision
-from session_context.characteristics.graph import CTX
+from session_context.persistence import CTX
 from session_context.persistence import (
     load_session_context,
     save_session_context,
@@ -28,7 +28,7 @@ import tests.ontology_population.test_population_context as context_fixtures
 class PopulationGraphsTest(unittest.TestCase):
     def setUp(self):
         self.fixtures = context_fixtures.PopulationContextTest(
-            "test_records_selection_with_real_report_provenance"
+            "test_population_state_keeps_existing_revisions"
         )
         self.fixtures.setUp()
         self.addCleanup(self.fixtures.doCleanups)

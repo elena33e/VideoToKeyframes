@@ -10,7 +10,7 @@ from interpretation.config import OBSERVATION_NAMESPACE
 from ontology.names import local_name
 from ontology_population.bindings import source_id_from_occurrence
 from ontology_population.population_graphs import populations_graph_iri
-from session_context.characteristics.graph import CTX
+from session_context.persistence import CTX
 from session_context.graph import entities_for_frame
 from session_context.models import SessionContext
 

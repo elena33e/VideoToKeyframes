@@ -17,7 +17,6 @@ import unicodedata
 
 from ontology.catalog import build_ontology_catalog
 from ontology.models import ConceptKind, OntologyConcept
-from session_context.characteristics.selection import CharacteristicSelectionProposal
 from .bindings import source_bindings as bind_population_sources
 
 REVIEW_REPORT_VERSION = 2
@@ -36,7 +35,6 @@ class ReviewFrame:
     population_provenance: dict[str, Any]
     vocabulary_issues: tuple[str, ...] | None = None
     ontology_classes: tuple[OntologyConcept, ...] = ()
-    characteristic_selection: dict[str, Any] | None = None
     reasoning: dict[str, Any] | None = None
 
     def source_bindings(
@@ -257,16 +255,6 @@ def build_review_frames(
                 known_individuals=review_ontology.named_individuals,
             ))
 
-        selection_document = candidate.get(
-            "characteristic_selection"
-        )
-        selection = (
-            CharacteristicSelectionProposal.model_validate(
-                selection_document
-            ).model_dump(mode="json")
-            if selection_document is not None
-            else None
-        )
 
         frame = ReviewFrame(
             analysis_id=analysis_id,
@@ -283,7 +271,6 @@ def build_review_frames(
             ),
             vocabulary_issues=issues,
             ontology_classes=ontology_classes,
-            characteristic_selection=selection,
             reasoning=_restore_reasoning(
                 candidate.get("reasoning"), references
             ),

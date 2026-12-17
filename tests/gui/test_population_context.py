@@ -20,7 +20,7 @@ from reasoning import reasoning_state
 import tests.gui.test_workflow_gui as workflow_fixtures
 import tests.ontology_population.test_population_sources as population_fixtures
 
-from session_context.characteristics.graph import CTX
+from session_context.persistence import CTX
 from session_context.graph import (
     entities_for_frame,
     snapshot_session_context,
@@ -107,7 +107,7 @@ class PopulationContextGUITest(unittest.TestCase):
             for subject, _, _, _ in context.dataset.quads((
                 None,
                 RDF.type,
-                CTX.CharacteristicSelectionProposal,
+                CTX.PopulationRecord,
                 None,
             ))
         }
@@ -1141,7 +1141,7 @@ class PopulationContextGUITest(unittest.TestCase):
         self.generate()
 
         with patch(
-            "gui.workflow_app.record_population_report",
+            "gui.workflow_app.record_population_frames",
             side_effect=ValueError("Raport respins pentru test."),
         ):
             self.finish_generation()
