@@ -366,9 +366,7 @@ VideoToKeyframes/
 │   ├── graph.py
 │   ├── persistence.py
 │   ├── characteristics/
-│   │   ├── comparison.py
-│   │   ├── selection.py
-│   │   └── graph.py
+│   │   └── comparison.py
 │   └── identity/
 │       ├── models.py
 │       ├── graph.py
@@ -404,7 +402,6 @@ VideoToKeyframes/
 │   ├── ontology/
 │   ├── ontology_population/
 │   ├── session_context/
-│   │   ├── characteristics/
 │   │   └── identity/
 │   └── workflow/
 ├── wheels/
@@ -428,7 +425,7 @@ Fișierele `__init__.py` sunt omise din schemă.
 | `ontology_population` | Generarea propunerilor de populare, revizuirea și salvarea lor |
 | `ontology_population.strategies` | Contractul de generare și clienții furnizorilor |
 | `session_context` | Graful observațiilor unei sesiuni, persistența și maparea tipurilor |
-| `session_context.characteristics` | Compararea caracteristicilor și înregistrarea propunerilor de selecție |
+| `session_context.characteristics` | Citirea caracteristicilor unei apariții |
 | `session_context.identity` | Modelele, criteriile, candidații, evaluările și deciziile de identitate |
 | `workflow` | Sesiunea, selecția, procesarea pe grupuri și salvarea JSON-LD |
 | `gui` | Interfețele, galeria, previzualizările și formatarea pentru afișare |

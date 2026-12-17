@@ -18,7 +18,6 @@ from session_context.graph import (
     context_source_sha256,
 )
 from session_context.models import SessionContext
-from .context import record_population_report
 from .bindings import source_id_from_occurrence
 
 def _population_observation(saved: dict) -> PopulationObservation:
@@ -160,16 +159,6 @@ def iter_population_reports(
                 )
             },
             **asdict(result),
-        }
-
-        records = record_population_report(
-            working_context,
-            report,
-            ontology_source=ontology_source,
-        )
-        report["characteristic_selection_records"] = {
-            analysis_id: str(record)
-            for analysis_id, record in records.items()
         }
 
         yield report

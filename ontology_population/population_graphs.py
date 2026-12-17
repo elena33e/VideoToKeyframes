@@ -5,11 +5,11 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from rdflib import BNode, DCTERMS, Graph, Literal, RDF, URIRef
+from rdflib import BNode, DCTERMS, Literal, RDF, URIRef
 from rdflib.compare import isomorphic
 
 from interpretation.config import SESSION_BASE_IRI
-from session_context.characteristics.graph import CTX
+from session_context.persistence import CTX
 from session_context.models import SessionContext
 
 from .review import ReviewFrame

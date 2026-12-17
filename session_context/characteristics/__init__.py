@@ -1,1 +1,1 @@
-"""Compararea, selecția și înregistrarea caracteristicilor observate."""
+"""Citirea caracteristicilor unei apariții."""

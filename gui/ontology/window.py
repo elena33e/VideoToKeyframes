@@ -252,7 +252,6 @@ class OntologyWindow(ttk.Frame):
             get_session_context: Callable[[], SessionContext] | None = None,
             on_population_report: Callable[
                                       [
-                                          dict[str, Any],
                                           OntologySource,
                                           list[ReviewFrame],
                                           dict[str, GraphRevision],
@@ -1197,7 +1196,6 @@ class OntologyWindow(ttk.Frame):
 
         try:
             self.session_context = self.on_population_report(
-                report,
                 ontology_source,
                 frames,
                 revisions,

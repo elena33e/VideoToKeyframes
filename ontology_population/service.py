@@ -10,10 +10,6 @@ from pydantic import TypeAdapter
 from rdflib import Graph, Literal, Namespace, RDFS, URIRef
 
 from interpretation.config import OBSERVATION_NAMESPACE
-from session_context.characteristics.selection import (
-    CharacteristicSelectionProposal,
-    check_selection_proposal,
-)
 from session_context.characteristics.comparison import characteristics_for_occurrence
 from session_context.graph import entities_for_frame
 from session_context.models import SessionContext
@@ -43,7 +39,6 @@ class PopulationObservation:
 class PopulationGraph:
     jsonld: dict[str, Any]
     entity_iris_by_source_id: dict[str, str]
-    characteristic_selection: dict[str, Any] | None = None
 
 @dataclass(frozen=True)
 class PopulationResponse:
@@ -53,7 +48,6 @@ class PopulationResponse:
     """
 
     graphs: dict[str, dict[str, Any]]
-    characteristic_selection: CharacteristicSelectionProposal
 
 @dataclass(frozen=True)
 class PopulationBatchResult:
@@ -340,43 +334,31 @@ def _read_population_response(
     document: Any,
     *,
     expected_graphs: set[str],
-    expected_occurrences: set[str],
-    context: SessionContext,
-    ontology: Graph,
 ) -> PopulationResponse:
     try:
-        if (
-            not isinstance(document, dict)
-            or set(document) != {
-                "graphs",
-                "characteristic_selection",
-            }
-        ):
+        if not isinstance(document, dict) or "graphs" not in document:
             raise PopulationError(
-                "Răspunsul trebuie să conțină exact graphs "
-                "și characteristic_selection."
+                "Răspunsul trebuie să conțină câmpul graphs."
+            )
+
+        unexpected = set(document) - {
+            "graphs",
+            "characteristic_selection",
+        }
+        if unexpected:
+            raise PopulationError(
+                "Răspunsul conține câmpuri neașteptate: "
+                + ", ".join(sorted(unexpected))
             )
 
         graphs = _read_graphs(document["graphs"], expected_graphs)
-
-        selection = check_selection_proposal(
-            CharacteristicSelectionProposal.model_validate(
-                document["characteristic_selection"]
-            ),
-            context=context,
-            expected_occurrences=expected_occurrences,
-            ontology=ontology,
-        )
 
     except ValueError as exc:
         raise PopulationError(
             f"Răspuns de interpretare nevalid: {exc}"
         ) from exc
 
-    return PopulationResponse(
-        graphs=graphs,
-        characteristic_selection=selection,
-    )
+    return PopulationResponse(graphs=graphs)
 
 
 def _prepare_reference_transport(
@@ -482,48 +464,15 @@ def _prepare_reference_transport(
     return wire_context, wire_entries, reverse
 
 
-def _restore_reference_transport(
-    text: str,
-    aliases: dict[str, str],
-) -> Any:
-    """Restaurează câmpurile de referință, păstrând textele originale."""
+def _read_response_json(text: str) -> Any:
+    """Citește răspunsul modelului ca document JSON."""
     try:
-        document = load_generation_json(text)
+        return load_generation_json(text)
 
     except ValueError as exc:
         raise PopulationError(
             f"Modelul a returnat JSON nevalid. {exc}"
         ) from exc
-
-    def restore(value: Any) -> Any:
-        if isinstance(value, list):
-            return [restore(item) for item in value]
-
-        if not isinstance(value, dict):
-            return value
-
-        result = {}
-
-        for key, item in value.items():
-            if key in {"occurrence_iri", "source_characteristic_iri"}:
-                result[key] = (
-                    aliases.get(item, item)
-                    if isinstance(item, str)
-                    else item
-                )
-
-            else:
-                result[key] = restore(item)
-
-        return result
-
-    if isinstance(document, dict):
-        if "characteristic_selection" in document:
-            document["characteristic_selection"] = restore(
-                document["characteristic_selection"]
-            )
-
-    return document
 
 
 def populate_batch(
@@ -634,50 +583,19 @@ def populate_batch(
         ),
     )
 
-    expected_occurrences = {
-        reference["occurrence_iri"]
-        for entry in entries
-        for reference in entry[
-            "source_references_by_source_id"
-        ].values()
-    }
-
     parsed = _read_population_response(
-        _restore_reference_transport(
-            response.text,
-            reference_aliases,
-        ),
+        _read_response_json(response.text),
         expected_graphs={
             entry["graph_iri"]
             for entry in entries
         },
-        expected_occurrences=expected_occurrences,
-        context=context,
-        ontology=ontology,
     )
-
-    selections_by_occurrence = {
-        appearance.occurrence_iri: appearance
-        for appearance in parsed.characteristic_selection.appearances
-    }
 
     return PopulationBatchResult(
         graphs={
             entry["analysis_id"]: PopulationGraph(
                 jsonld=parsed.graphs[entry["graph_iri"]],
                 entity_iris_by_source_id=entry["entity_iris_by_source_id"],
-                characteristic_selection=(
-                    CharacteristicSelectionProposal(
-                        appearances=tuple(
-                            selections_by_occurrence[
-                                reference["occurrence_iri"]
-                            ]
-                            for reference in entry[
-                                "source_references_by_source_id"
-                            ].values()
-                        ),
-                    ).model_dump(mode="json")
-                ),
             )
             for entry in entries
         },

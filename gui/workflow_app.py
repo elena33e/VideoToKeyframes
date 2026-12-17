@@ -57,7 +57,6 @@ from evaluation.frame_sheet import (
     write_frame_sheet,
 )
 from ontology.reader import OntologySource
-from ontology_population.context import record_population_report
 from ontology_population.population_graphs import (
     record_population_frames,
     record_population_revision,
@@ -2254,59 +2253,43 @@ class WorkflowGUI:
 
     def _receive_population_report(
             self,
-            report: dict,
             ontology_source: OntologySource,
-            frames: list[ReviewFrame] | None = None,
-            revisions: dict[str, GraphRevision] | None = None,
+            frames: list[ReviewFrame],
+            revisions: dict[str, GraphRevision],
     ) -> SessionContext:
-        """Integrează propunerile și activează grafurile grupului."""
-        if (frames is None) != (revisions is None):
-            raise ValueError(
-                "Cadrele și reviziile trebuie furnizate împreună."
-            )
-
+        """Pregătește starea populării și înregistrează grafurile grupului."""
         context = self._current_population_context()
-        prepared_state = self.population_state
 
-        if frames is not None:
-            prepared_state = prepare_population_state(
-                frames,
-                revisions,
-                context=context,
-                ontology_source=ontology_source,
-                previous=self.population_state,
-            )
+        prepared_state = prepare_population_state(
+            frames,
+            revisions,
+            context=context,
+            ontology_source=ontology_source,
+            previous=self.population_state,
+        )
 
-            if (
-                    self.ontology_source is None
-                    or not prepared_state.matches(
-                context,
-                self.ontology_source,
+        if (
+                self.ontology_source is None
+                or not prepared_state.matches(
+            context,
+            self.ontology_source,
+        )
+        ):
+            raise ValueError(
+                "Ontologia activă s-a schimbat "
+                "după pornirea populării."
             )
-            ):
-                raise ValueError(
-                    "Ontologia activă s-a schimbat "
-                    "după pornirea populării."
-                )
 
         previous_size = len(context.dataset)
 
-        # Validarea raportului există deja în această funcție.
-        # Dacă eșuează, starea pregătită nu devine activă.
-        record_population_report(
-            context,
-            report,
-            ontology_source=ontology_source,
-        )
-        if frames is not None:
-            record_population_frames(context, frames)
+        # Dacă înregistrarea eșuează, starea pregătită nu devine activă.
+        record_population_frames(context, frames)
 
         self.session_context = context
         self.population_state = prepared_state
 
-        if frames is not None:
-            for revision in revisions.values():
-                revision.add_listener(self._revision_changed)
+        for revision in revisions.values():
+            revision.add_listener(self._revision_changed)
 
         if len(context.dataset) != previous_size:
             self.session_context_dirty = True

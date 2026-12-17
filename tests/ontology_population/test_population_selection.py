@@ -3,19 +3,15 @@
 import json
 import tempfile
 import unittest
-from copy import deepcopy
-from dataclasses import (
-    asdict,
-    replace,
-)
+from dataclasses import replace, asdict
 from pathlib import Path
 
 import tests.ontology_population.test_population_sources as fixtures
 from ontology_population.review import build_review_frames
 from ontology_population.revision import GraphRevision
 from ontology_population.service import PopulationError
-from ontology_population.session import _population_observation
 from ontology_population.storage import save_review_report
+
 
 class PopulationSelectionTest(unittest.TestCase):
     def setUp(self):
@@ -34,7 +30,7 @@ class PopulationSelectionTest(unittest.TestCase):
 
         self.base.client.generate.side_effect = respond
 
-    def test_selection_and_context_are_used_in_one_request(self):
+    def test_context_is_used_in_one_request(self):
         observation = self.base.observation("frame-1")
 
         result = self.base.populate([observation])
@@ -46,16 +42,6 @@ class PopulationSelectionTest(unittest.TestCase):
         self.assertIn(
             "session_context",
             self.base.requests[0],
-        )
-
-        selection = result.graphs[
-            observation.analysis_id
-        ].characteristic_selection
-
-        self.assertEqual("proposal", selection["status"])
-        self.assertEqual(
-            2,
-            len(selection["appearances"][0]["characteristics"]),
         )
         self.assertEqual(
             "population-sources-test",
@@ -80,29 +66,17 @@ class PopulationSelectionTest(unittest.TestCase):
             1, self.base.client.generate.call_count
         )
 
-    def test_omitted_characteristic_or_accepted_status_is_rejected(self):
+    def test_response_without_characteristic_selection_is_accepted(self):
         observation = self.base.observation("frame-1")
 
-        def omit(document):
-            document["characteristic_selection"][
-                "appearances"
-            ][0]["characteristics"].pop()
+        def drop_selection(document):
+            document.pop("characteristic_selection")
 
-        def accept(document):
-            document["characteristic_selection"]["status"] = "accepted"
+        self.alter_response(drop_selection)
 
-        for change in (omit, accept):
-            with self.subTest(change=change.__name__):
-                self.base.client.generate.reset_mock()
-                self.alter_response(change)
+        result = self.base.populate([observation])
 
-                with self.assertRaises(PopulationError):
-                    self.base.populate([observation])
-
-                self.assertEqual(
-                    1,
-                    self.base.client.generate.call_count,
-                )
+        self.assertIn(observation.analysis_id, result.graphs)
 
     def test_foreign_characteristic_reference_is_rejected_before_request(self):
         first = self.base.observation("frame-1")
@@ -123,7 +97,7 @@ class PopulationSelectionTest(unittest.TestCase):
 
         self.base.client.generate.assert_not_called()
 
-    def test_selection_survives_review_save_and_legacy_reports_remain_readable(self):
+    def test_legacy_selection_in_report_is_ignored_and_not_saved(self):
         observation = self.base.observation("frame-1")
         result = self.base.populate([observation])
         session = self.base.session_document()
@@ -142,14 +116,12 @@ class PopulationSelectionTest(unittest.TestCase):
             },
             **asdict(result),
         }
+        report["graphs"][observation.analysis_id][
+            "characteristic_selection"
+        ] = {"status": "proposal", "appearances": []}
 
         frames = build_review_frames(session, report)
         self.assertEqual(1, len(frames))
-
-        expected_selection = deepcopy(
-            frames[0].characteristic_selection
-        )
-        self.assertIsNotNone(expected_selection)
 
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory) / "review.json"
@@ -163,47 +135,13 @@ class PopulationSelectionTest(unittest.TestCase):
                 },
             )
 
-            restored_report = json.loads(
+            restored = json.loads(
                 destination.read_text(encoding="utf-8")
             )
 
-        saved_candidate = restored_report["graphs"][
-            observation.analysis_id
-        ]
-        self.assertNotIn("identity_analysis", saved_candidate)
-
-        restored = build_review_frames(
-            session,
-            restored_report,
-        )
-
-        self.assertEqual(1, len(restored))
-        self.assertEqual(
-            expected_selection,
-            restored[0].characteristic_selection,
-        )
-        self.assertEqual(
-            "proposal",
-            restored[0].characteristic_selection["status"],
-        )
-
-        # Rapoartele vechi nu conțineau selecția; cheia
-        # identity_analysis, dacă există, este ignorată.
-        legacy = deepcopy(report)
-        legacy_candidate = legacy["graphs"][
-            observation.analysis_id
-        ]
-        legacy_candidate.pop("characteristic_selection")
-
-        legacy_frames = build_review_frames(
-            session,
-            legacy,
-        )
-
-        self.assertEqual(1, len(legacy_frames))
-        self.assertIsNone(
-            legacy_frames[0].characteristic_selection
-        )
+        candidate = restored["graphs"][observation.analysis_id]
+        self.assertNotIn("characteristic_selection", candidate)
+        self.assertNotIn("identity_analysis", candidate)
 
 
 if __name__ == "__main__":
