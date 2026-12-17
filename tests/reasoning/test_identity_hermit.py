@@ -9,7 +9,7 @@ from rdflib import Graph, Namespace, OWL, RDF
 
 from ontology.reader import read_ontology_source
 from reasoning.cache import ReasoningCache
-from reasoning.identity import verify_identity_hypothesis
+from tests.reasoning.identity_check import check_identity_hypothesis
 
 
 EX = Namespace("urn:identity-hermit-test:")
@@ -84,7 +84,7 @@ class IdentityHermiTTest(unittest.TestCase):
             set(self.right),
         )
 
-        result = verify_identity_hypothesis(
+        result = check_identity_hypothesis(
             source,
             (self.left, self.right),
             EX.a,
