@@ -370,13 +370,15 @@ VideoToKeyframes/
 │   └── identity/
 │       ├── models.py
 │       ├── graph.py
-│       ├── criteria.py
-│       ├── candidates.py
-│       ├── selection.py
-│       ├── assessment.py
-│       ├── associations.py
-│       ├── evaluation.py
-│       └── _matching.py
+│       ├── abox.py
+│       ├── clip_matching/
+│       │   ├── matcher.py
+│       │   ├── scoring.py
+│       │   └── grouping.py
+│       └── resolution/
+│           ├── editing.py
+│           ├── reasoning.py
+│           └── confirmation.py
 ├── workflow/
 │   ├── models.py
 │   ├── service.py
@@ -424,9 +426,9 @@ Fișierele `__init__.py` sunt omise din schemă.
 | `ontology` | Citirea RDF, catalogul, namespace-urile și contextul pentru interpretare |
 | `ontology_population` | Generarea propunerilor de populare, revizuirea și salvarea lor |
 | `ontology_population.strategies` | Contractul de generare și clienții furnizorilor |
-| `session_context` | Graful observațiilor unei sesiuni, persistența și maparea tipurilor |
+| `session_context` | Graful observațiilor unei sesiuni, persistența și salvarea automată |
 | `session_context.characteristics` | Citirea caracteristicilor unei apariții |
-| `session_context.identity` | Modelele, criteriile, candidații, evaluările și deciziile de identitate |
+| `session_context.identity` | Modelele, ABox-ul clipului, potrivirea și gruparea aparițiilor, verificarea și confirmarea grupurilor, deciziile de identitate |
 | `workflow` | Sesiunea, selecția, procesarea pe grupuri și salvarea JSON-LD |
 | `gui` | Interfețele, galeria, previzualizările și formatarea pentru afișare |
 | `gui.ontology` | Interfața de populare și revizuire a ontologiei |
@@ -435,7 +437,7 @@ Fișierele `__init__.py` sunt omise din schemă.
 
 Strategiile implementează un contract comun, iar funcțiile din modulele `factory.py` construiesc strategiile și pipeline-ul. Componentele detectorului și extractorului sunt injectate prin constructorul pipeline-ului.
 
-În `session_context.identity`, `candidates.py` compară dovezile pentru perechi de apariții, `selection.py` grupează candidații și respectă deciziile existente, iar `assessment.py` evaluează identitatea fără a modifica graful. `associations.py` păstrează fluxul de asociere automată, iar `evaluation.py` înregistrează evaluările. Utilitarele comune acestor module sunt interne, în `_matching.py`.
+În `session_context.identity`, `abox.py` pregătește ABox-ul comun al unui clip din minigrafurile revizuite, `clip_matching` selectează perechile de apariții, le scorează și le grupează, iar `resolution` editează grupurile propuse, le verifică logic și le confirmă. `graph.py` înregistrează deciziile manuale în graful de identitate.
 
 Testele urmează structura pachetului testat: de exemplu, testele criteriilor de identitate sunt în `tests/session_context/identity/`, iar cele ale strategiilor VLM în `tests/interpretation/strategies/`. Subdirectoarele se adaugă când există teste pentru ele. Importurile între teste folosesc numele complet, începând cu `tests.`, astfel încât să nu depindă de directorul curent al unui fișier.
 

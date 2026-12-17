@@ -1,1 +1,1 @@
-"""Modele, criterii, candidați și decizii de identitate."""
+"""Modele, ABox, potrivire și decizii de identitate."""

@@ -8,7 +8,7 @@ from rdflib import BNode, Graph, Namespace, OWL, RDF
 
 from ontology.reader import OntologySource
 from reasoning.cache import ReasoningCache
-from reasoning.identity import verify_identity_hypothesis
+from tests.reasoning.identity_check import check_identity_hypothesis
 from reasoning.service import append_graph
 
 
@@ -86,7 +86,7 @@ class IdentityReasoningTest(unittest.TestCase):
         }
 
     def check_hypothesis(self):
-        return verify_identity_hypothesis(
+        return check_identity_hypothesis(
             self.source,
             (self.left, self.right),
             EX.a,
