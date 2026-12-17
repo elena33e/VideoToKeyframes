@@ -15,7 +15,6 @@ from gui.workflow_app import WorkflowGUI
 from ontology.catalog import load_ontology_with_source
 from ontology.context import build_ontology_context_with_source
 from workflow.models import WorkflowSession
-from workflow.service import create_session_from_images
 
 import httpx
 
@@ -31,6 +30,7 @@ from session_context.identity.graph import (
     object_for_occurrence,
     record_identity_decision,
 )
+from workflow.service import create_session_from_images, get_frame_path
 
 NAMESPACE = "https://example.test/eggs#"
 ONTOLOGY = """
@@ -582,48 +582,6 @@ class WorkflowGUITest(unittest.TestCase):
         with patch.dict(OBSERVATION, {"entities": [entity]}):
             self.run_description()
 
-    def visit_identity_window(self, visit):
-        with (
-            patch.object(
-                self.root,
-                "wait_window",
-                side_effect=visit,
-            ),
-            patch(
-                "gui.workflow_app.IdentityReviewWindow.wait_visibility"
-            ),
-            patch(
-                "gui.workflow_app.IdentityReviewWindow.grab_set"
-            ),
-            patch(
-                "gui.workflow_app.messagebox.showerror",
-                side_effect=AssertionError(
-                    "Eroare neașteptată la deschiderea reviziei."
-                ),
-            ),
-        ):
-            self.app._open_identity()
-
-    def test_identity_button_requires_completed_frames_and_ontology(self):
-        self.assertEqual(
-            "disabled",
-            str(self.app.identity_button["state"]),
-        )
-
-        self.prepare_identity_session()
-
-        self.assertEqual(
-            "normal",
-            str(self.app.identity_button["state"]),
-        )
-
-        self.app.busy = "description"
-        self.app._sync_controls()
-
-        self.assertEqual(
-            "disabled",
-            str(self.app.identity_button["state"]),
-        )
 
     def test_identity_context_is_reused_with_accepted_decisions(self):
         self.prepare_identity_session()
@@ -701,64 +659,6 @@ class WorkflowGUITest(unittest.TestCase):
                     self.app.session_context_dirty
                 )
 
-    def test_identity_window_reopening_preserves_unsaved_evaluation(self):
-        self.prepare_identity_session()
-        contexts = []
-
-        def visit(window):
-            contexts.append(window.context)
-            self.assertTrue(window.evaluate())
-
-            with patch(
-                "gui.identity_review.messagebox.askyesnocancel",
-                return_value=False,
-            ):
-                self.assertTrue(window.close())
-
-        self.visit_identity_window(visit)
-        self.visit_identity_window(visit)
-
-        self.assertIs(contexts[0], contexts[1])
-        self.assertIs(
-            contexts[1],
-            self.app.session_context,
-        )
-        self.assertTrue(self.app.session_context_dirty)
-        self.assertIsNone(self.app.identity_window)
-
-    def test_loaded_context_is_returned_to_main_window(self):
-        self.prepare_identity_session()
-        loaded = []
-        destination = self.folder / "identity_context.trig"
-
-        def visit(window):
-            original = window.context
-            self.assertTrue(window.evaluate())
-
-            with patch(
-                "gui.identity_review.filedialog.asksaveasfilename",
-                return_value=str(destination),
-            ):
-                self.assertTrue(window.save())
-
-            with patch(
-                "gui.identity_review.filedialog.askopenfilename",
-                return_value=str(destination),
-            ):
-                self.assertTrue(window.load())
-
-            self.assertIsNot(original, window.context)
-            loaded.append(window.context)
-            self.assertTrue(window.close())
-
-        self.visit_identity_window(visit)
-
-        self.assertIs(
-            loaded[0],
-            self.app.session_context,
-        )
-        self.assertFalse(self.app.session_context_dirty)
-
     def test_cancelled_context_save_keeps_main_window_open(self):
         self.prepare_identity_session()
         self.app._get_identity_context()
@@ -774,6 +674,23 @@ class WorkflowGUITest(unittest.TestCase):
             self.app._close()
 
         destroy.assert_not_called()
+
+    def test_protected_source_paths_cover_frames_and_ontology(self):
+        self.prepare_identity_session()
+
+        protected = self.app._protected_source_paths()
+        ontology_path = self.app.ontology_source.path.resolve()
+
+        self.assertIn(ontology_path, protected)
+        self.assertTrue(self.app.session.keyframes)
+
+        for frame in self.app.session.keyframes:
+            frame_path = get_frame_path(
+                self.app.session,
+                frame.frame_id,
+                must_exist=False,
+            )
+            self.assertIn(frame_path, protected)
 
 
     def test_loading_ontology_checks_it_before_context_preparation(self):

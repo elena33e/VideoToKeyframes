@@ -8,7 +8,6 @@ import unittest
 import json
 from queue import Empty
 from dataclasses import replace
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from rdflib import RDF, URIRef
@@ -254,45 +253,6 @@ class PopulationContextGUITest(unittest.TestCase):
         self.assertEqual([], self.window.context_errors)
         self.assertEqual(1, self.fake.client.generate.call_count)
 
-    def test_active_identity_context_is_used_and_marked_dirty(self):
-        self.disable_autosave()
-        replacement = snapshot_session_context(self.context)
-        identity = SimpleNamespace(
-            context=replacement,
-            dirty=False,
-            winfo_exists=lambda: True,
-        )
-        self.app.identity_window = identity
-        self.addCleanup(
-            setattr, self.app, "identity_window", None
-        )
-
-        report = self.generate()
-        self.finish_generation()
-
-        self.assertIs(replacement, self.app.session_context)
-        self.assertEqual(set(), self.records(self.context))
-        self.assertEqual(2, len(self.records(replacement)))
-        self.assertTrue(identity.dirty)
-        self.assertTrue(self.app.session_context_dirty)
-
-        # Reimportarea aceluiași raport nu creează modificări noi.
-        identity.dirty = False
-        self.app.session_context_dirty = False
-        before = set(replacement.dataset.quads(
-            (None, None, None, None)
-        ))
-
-        self.app._receive_population_report(report, self.source)
-
-        self.assertEqual(
-            before,
-            set(replacement.dataset.quads(
-                (None, None, None, None)
-            )),
-        )
-        self.assertFalse(identity.dirty)
-        self.assertFalse(self.app.session_context_dirty)
 
     def test_received_report_is_saved_and_restorable(self):
         self.generate()

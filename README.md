@@ -347,7 +347,6 @@ VideoToKeyframes/
 │   ├── catalog.py
 │   ├── context.py
 │   ├── namespaces.py
-│   ├── alignment.py
 │   └── type_relations.py
 ├── ontology_population/
 │   ├── config.py
@@ -366,7 +365,6 @@ VideoToKeyframes/
 │   ├── models.py
 │   ├── graph.py
 │   ├── persistence.py
-│   ├── type_alignment.py
 │   ├── characteristics/
 │   │   ├── comparison.py
 │   │   ├── selection.py
@@ -393,7 +391,6 @@ VideoToKeyframes/
 │   ├── workflow_app.py
 │   ├── keyframe_gallery.py
 │   ├── formatting.py
-│   ├── identity_review.py
 │   ├── app.py
 │   └── ontology/
 │       ├── window.py

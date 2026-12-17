@@ -20,7 +20,6 @@ from interpretation.config import InterpretationConfig
 from interpretation.service import BatchInterpretationService
 from interpretation.strategies.factory import create_strategy
 from ontology.catalog import load_ontology_with_source
-from ontology.context import build_ontology_context_with_source
 from workflow.description_batch import describe_selected_batches
 from workflow.models import InterpretationSettings, WorkflowSession
 from workflow.service import (
@@ -44,12 +43,10 @@ from workflow.jsonld import session_to_jsonld
 
 from rdflib import URIRef
 
-from gui.identity_review import IdentityReviewWindow
 from session_context.graph import (
     build_session_context,
     context_source_sha256,
 )
-from session_context.identity.frame_matching.criteria import IdentityCriteria
 from session_context.models import SessionContext
 from session_context.persistence import save_session_context
 from session_context.store import SessionStore
@@ -59,7 +56,6 @@ from evaluation.frame_sheet import (
     selected_sheet_frames,
     write_frame_sheet,
 )
-from session_context.type_alignment import SessionTypeMapper
 from ontology.reader import OntologySource
 from ontology_population.context import record_population_report
 from ontology_population.population_graphs import (
@@ -116,12 +112,9 @@ class WorkflowGUI:
 
         self.session = None
         self.ontology_window: OntologyWindow | None = None
-        self.identity_window: IdentityReviewWindow | None = None
         self.session_context: SessionContext | None = None
         self.population_state: PopulationState | None = None
         self.session_context_dirty = False
-        self.identity_criteria: dict[URIRef, IdentityCriteria] = {}
-        self._identity_protected_paths: set[Path] = set()
         self.ontology_path = None
         self.ontology_context = None
         self.selection_preview_photo = None
@@ -679,11 +672,6 @@ class WorkflowGUI:
             actions, text="Ontologie și populare…", command=self._open_ontology
         )
         self.ontology_button.pack(side="right", padx=(0, 8))
-        self.identity_button = ttk.Button(
-            actions,
-            text="Identitatea obiectelor…",
-            command=self._open_identity,
-        )
         body.pack(fill="both", expand=True)
 
     def _show_source_mode(self):
@@ -1070,9 +1058,6 @@ class WorkflowGUI:
         self.results_save_button.configure(state=save_state)
         self.ontology_button.configure(
             state="normal" if self._can_open_ontology() else "disabled"
-        )
-        self.identity_button.configure(
-            state="normal" if self._can_open_identity() else "disabled"
         )
         self.generate_context_button.configure(
             state=(
@@ -2076,17 +2061,33 @@ class WorkflowGUI:
             )
             self._sync_controls()
 
-    def _can_open_identity(self) -> bool:
-        return (
-            not self.busy
-            and self.session is not None
-            and self.ontology_source is not None
-            and sum(
-                frame.description_status == "completed"
-                and frame.observation is not None
-                for frame in self.session.frames
-            ) >= 2
-        )
+    def _protected_source_paths(self) -> set[Path]:
+        """Fișierele sursă pe care contextul salvat nu are voie să le înlocuiască."""
+        protected: set[Path] = set()
+        session = self.session
+
+        if session is None:
+            return protected
+
+        for frame in session.keyframes:
+            frame_path = get_frame_path(
+                session,
+                frame.frame_id,
+                must_exist=False,
+            )
+            protected.add(frame_path)
+
+        if self.ontology_source is not None:
+            ontology_path = self.ontology_source.path.resolve()
+            protected.add(ontology_path)
+
+        if session.extraction is not None:
+            video_path = session.extraction.input_video.resolve()
+            manifest_path = session.extraction.manifest.resolve()
+            protected.add(video_path)
+            protected.add(manifest_path)
+
+        return protected
 
     def _session_store(self) -> SessionStore | None:
         session = self.session
@@ -2101,7 +2102,7 @@ class WorkflowGUI:
         else:
             return None
 
-        return SessionStore(directory, self._identity_protected_paths)
+        return SessionStore(directory, self._protected_source_paths())
 
     def _autosave_identity_context(self) -> None:
         context = self.session_context
@@ -2147,7 +2148,7 @@ class WorkflowGUI:
         try:
             destination = Path(filename).expanduser().resolve()
 
-            if destination in self._identity_protected_paths:
+            if destination in self._protected_source_paths():
                 raise ValueError(
                     "Contextul nu poate înlocui un fișier sursă."
                 )
@@ -2226,99 +2227,13 @@ class WorkflowGUI:
         self.session_context_dirty = False
         return prepared
 
-    def _open_identity(self) -> None:
-        existing = self.identity_window
-
-        if existing is not None and existing.winfo_exists():
-            existing.lift()
-            existing.focus_set()
-            return
-
-        if not self._can_open_identity():
-            return
-
-        window = None
-
-        try:
-            context = self._get_identity_context()
-
-            if context is None:
-                return
-
-            paths = {
-                frame_id: get_frame_path(
-                    self.session,
-                    frame_id,
-                    must_exist=False,
-                )
-                for frame_id in context.frame_iris
-            }
-
-            protected = {
-                get_frame_path(
-                    self.session,
-                    frame.frame_id,
-                    must_exist=False,
-                )
-                for frame in self.session.keyframes
-            }
-            protected.add(self.ontology_source.path.resolve())
-
-            if self.session.extraction is not None:
-                protected.update({
-                    self.session.extraction.input_video.resolve(),
-                    self.session.extraction.manifest.resolve(),
-                })
-
-            self._identity_protected_paths = protected
-
-            window = IdentityReviewWindow(
-                self.root,
-                context=context,
-                image_paths=paths,
-                mapper=SessionTypeMapper(self.ontology_source),
-                criteria_by_occurrence=self.identity_criteria,
-                protected_paths=protected,
-                dirty=self.session_context_dirty,
-            )
-            self.identity_window = window
-
-            window.wait_visibility()
-            window.grab_set()
-            self.root.wait_window(window)
-
-        except Exception as exc:
-            messagebox.showerror(
-                "Revizie indisponibilă",
-                str(exc),
-                parent=self.root,
-            )
-
-        finally:
-            if window is not None:
-                self.session_context = window.context
-                self.session_context_dirty = window.dirty
-                self.identity_criteria = dict(
-                    window.criteria_by_occurrence
-                )
-
-                if window.winfo_exists():
-                    window.destroy()
-
-            self.identity_window = None
-            self._sync_controls()
 
     def _current_population_context(self) -> SessionContext:
         """Returnează contextul activ, fără să îl reconstruiască."""
         if self.session is None:
             raise ValueError("Nu există o sesiune activă.")
 
-        identity = self.identity_window
-        context = (
-            identity.context
-            if identity is not None and identity.winfo_exists()
-            else self.session_context
-        )
+        context = self.session_context
 
         if context is None:
             raise ValueError("Contextul sesiunii nu este disponibil.")
@@ -2396,14 +2311,6 @@ class WorkflowGUI:
         if len(context.dataset) != previous_size:
             self.session_context_dirty = True
 
-            identity = self.identity_window
-            if (
-                    identity is not None
-                    and identity.winfo_exists()
-                    and identity.context is context
-            ):
-                identity.dirty = True
-
             self._autosave_identity_context()
 
         return context
@@ -2464,13 +2371,6 @@ class WorkflowGUI:
 
         if decisions:
             self.session_context_dirty = True
-            identity = self.identity_window
-            if (
-                    identity is not None
-                    and identity.winfo_exists()
-                    and identity.context is context
-            ):
-                identity.dirty = True
 
             self._autosave_identity_context()
 
@@ -2617,12 +2517,6 @@ class WorkflowGUI:
         )
 
     def _close(self):
-        window = self.identity_window
-
-        if window is not None and window.winfo_exists():
-            window.lift()
-            window.focus_set()
-            return
 
         if self.busy:
             messagebox.showinfo(
