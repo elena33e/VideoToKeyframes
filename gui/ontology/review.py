@@ -296,6 +296,59 @@ def _reasoning_description(
     lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau identitatea obiectelor."])
     return summary, "\n".join(lines), colors.get(state, "firebrick")
 
+
+def _identity_block_reason(
+        get_identity_block: Callable[[URIRef], str | None] | None,
+        frame: ReviewFrame,
+        graph: Graph,
+        individual: URIRef,
+) -> str | None:
+    """Motivul pentru care individul nu poate dispărea din minigraf."""
+    if get_identity_block is None:
+        return None
+
+    occurrence = frame.occurrence_for_individual(individual, graph)
+    if occurrence is None:
+        return None
+
+    try:
+        return get_identity_block(occurrence)
+    except ValueError as exc:
+        # Dacă starea identității nu poate fi citită, nu modificăm minigraful.
+        return str(exc)
+
+def _isolated_without_occurrence(
+        frame: ReviewFrame,
+        revision: GraphRevision,
+        individual: URIRef,
+) -> tuple[URIRef, ...]:
+    """Vecinii fără apariție care rămân fără nicio relație după ștergere."""
+    result = []
+    for neighbor in revision.neighbors_left_isolated(individual):
+        if frame.occurrence_for_individual(neighbor, revision.graph) is None:
+            result.append(neighbor)
+    return tuple(result)
+
+
+def _isolated_question(
+        graph: Graph, individual: URIRef, isolated: tuple[URIRef, ...],
+) -> str:
+    """Textul întrebării; etichetele se citesc înainte de ștergere."""
+    lines = [
+        f"După ștergerea lui „{_label(graph, individual)}” rămân fără nicio "
+        "relație cu alt individ:",
+        "",
+    ]
+    for neighbor in isolated:
+        lines.append(f"  • {_label(graph, neighbor)}")
+    lines.extend([
+        "",
+        "Da: îi șterg și pe ei.",
+        "Nu: șterg doar individul selectat; ei rămân în minigraf.",
+        "Anulează: nu șterg nimic.",
+    ])
+    return "\n".join(lines)
+
 class IriChoiceDialog(simpledialog.Dialog):
     def __init__(
         self,
@@ -891,21 +944,27 @@ class OntologyReview(ttk.Frame):
         frame = self.frames[self.selector.current()]
         revision = self._current_revision()
 
-        occurrence = frame.occurrence_for_individual(
-            individual, revision.graph
+        reason = _identity_block_reason(
+            self._get_identity_block, frame, revision.graph, individual
         )
-        if occurrence is not None and self._get_identity_block is not None:
-            try:
-                reason = self._get_identity_block(occurrence)
-            except ValueError as exc:
-                # Dacă starea identității nu poate fi citită, nu ștergem.
-                reason = str(exc)
+        if reason is not None:
+            messagebox.showinfo("Șterge individul", reason, parent=self)
+            return
 
-            if reason is not None:
-                messagebox.showinfo("Șterge individul", reason, parent=self)
+        together_with = ()
+        isolated = _isolated_without_occurrence(frame, revision, individual)
+        if isolated:
+            answer = messagebox.askyesnocancel(
+                "Șterge individul",
+                _isolated_question(revision.graph, individual, isolated),
+                parent=self,
+            )
+            if answer is None:
                 return
+            if answer:
+                together_with = isolated
 
-        if revision.remove_individual(individual):
+        if revision.remove_individual(individual, together_with):
             self._render_tree()
 
     def _choose_relation_target(
@@ -1027,8 +1086,21 @@ class OntologyReview(ttk.Frame):
             self._render_tree((individual, dialog.result))
 
     def _undo_edit(self) -> None:
+        frame = self.frames[self.selector.current()]
+        revision = self._current_revision()
+
+        for individual in revision.individuals_lost_by_undo():
+            reason = _identity_block_reason(
+                self._get_identity_block, frame, revision.graph, individual
+            )
+            if reason is not None:
+                messagebox.showinfo(
+                    "Anulează ultima modificare", reason, parent=self
+                )
+                return
+
         selection = self._selected_type()
-        if self._current_revision().undo():
+        if revision.undo():
             self._render_tree(selection)
 
     def _refresh_reasoning(self) -> None:

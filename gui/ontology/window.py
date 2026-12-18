@@ -1186,7 +1186,7 @@ class OntologyWindow(ttk.Frame):
             self.events.put(("done", None))
 
     def _identity_block(self, occurrence: URIRef) -> str | None:
-        """Motivul pentru care apariția nu poate fi ștearsă din minigraf."""
+        """Motivul pentru care apariția nu poate fi scoasa din minigraf."""
         if self.get_session_context is not None:
             context = self.get_session_context()
         else:
@@ -1200,7 +1200,7 @@ class OntologyWindow(ttk.Frame):
 
         return (
             "Apariția are o asociere de identitate; "
-            "nu poate fi ștearsă din minigraf."
+            "nu poate fi scoasă din minigraf."
         )
 
 
