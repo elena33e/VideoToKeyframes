@@ -317,6 +317,37 @@ def _identity_block_reason(
         # Dacă starea identității nu poate fi citită, nu modificăm minigraful.
         return str(exc)
 
+def _isolated_without_occurrence(
+        frame: ReviewFrame,
+        revision: GraphRevision,
+        individual: URIRef,
+) -> tuple[URIRef, ...]:
+    """Vecinii fără apariție care rămân fără nicio relație după ștergere."""
+    result = []
+    for neighbor in revision.neighbors_left_isolated(individual):
+        if frame.occurrence_for_individual(neighbor, revision.graph) is None:
+            result.append(neighbor)
+    return tuple(result)
+
+
+def _isolated_question(
+        graph: Graph, individual: URIRef, isolated: tuple[URIRef, ...],
+) -> str:
+    """Textul întrebării; etichetele se citesc înainte de ștergere."""
+    lines = [
+        f"După ștergerea lui „{_label(graph, individual)}” rămân fără nicio "
+        "relație cu alt individ:",
+        "",
+    ]
+    for neighbor in isolated:
+        lines.append(f"  • {_label(graph, neighbor)}")
+    lines.extend([
+        "",
+        "Da: îi șterg și pe ei.",
+        "Nu: șterg doar individul selectat; ei rămân în minigraf.",
+        "Anulează: nu șterg nimic.",
+    ])
+    return "\n".join(lines)
 
 class IriChoiceDialog(simpledialog.Dialog):
     def __init__(
@@ -920,7 +951,20 @@ class OntologyReview(ttk.Frame):
             messagebox.showinfo("Șterge individul", reason, parent=self)
             return
 
-        if revision.remove_individual(individual):
+        together_with = ()
+        isolated = _isolated_without_occurrence(frame, revision, individual)
+        if isolated:
+            answer = messagebox.askyesnocancel(
+                "Șterge individul",
+                _isolated_question(revision.graph, individual, isolated),
+                parent=self,
+            )
+            if answer is None:
+                return
+            if answer:
+                together_with = isolated
+
+        if revision.remove_individual(individual, together_with):
             self._render_tree()
 
     def _choose_relation_target(

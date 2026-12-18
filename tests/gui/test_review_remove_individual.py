@@ -98,6 +98,100 @@ class RemoveSelectedIndividualTest(unittest.TestCase):
         self.assertFalse(self.individual_exists(revision))
 
 
+class RemoveWithIsolatedNeighborsTest(unittest.TestCase):
+    """Întrebarea despre vecinii rămași fără nicio relație."""
+
+    NEIGHBOR = URIRef("urn:test:isolated_neighbor")
+    THIRD = URIRef("urn:test:third")
+
+    def make_review(self, neighbor_occurrence=None, neighbor_has_other_link=False):
+        graph = Graph(identifier=URIRef("urn:test:graph"))
+        graph.add((INDIVIDUAL, RDF.type, ITEM))
+        graph.add((self.NEIGHBOR, RDF.type, ITEM))
+        graph.add((INDIVIDUAL, RELATION, self.NEIGHBOR))
+        if neighbor_has_other_link:
+            graph.add((self.THIRD, RDF.type, ITEM))
+            graph.add((self.NEIGHBOR, RELATION, self.THIRD))
+        revision = GraphRevision(graph)
+
+        def occurrence_for(individual, _graph):
+            if individual == self.NEIGHBOR:
+                return neighbor_occurrence
+            return None
+
+        frame = SimpleNamespace(
+            occurrence_for_individual=Mock(side_effect=occurrence_for)
+        )
+        review = SimpleNamespace(
+            frames=[frame],
+            selector=SimpleNamespace(current=lambda: 0),
+            _current_revision=lambda: revision,
+            _selected_individual=lambda: INDIVIDUAL,
+            _get_identity_block=Mock(return_value=None),
+            _render_tree=Mock(),
+        )
+        return review, revision
+
+    def remove(self, review, answer):
+        with patch("gui.ontology.review.messagebox") as box:
+            box.askyesnocancel.return_value = answer
+            OntologyReview._remove_selected_individual(review)
+        return box
+
+    def has_triples(self, revision, node):
+        return len(list(revision.graph.triples((node, None, None)))) > 0
+
+    def test_yes_removes_the_neighbor_in_one_undo(self):
+        review, revision = self.make_review()
+
+        box = self.remove(review, True)
+
+        self.assertIn("isolated_neighbor", box.askyesnocancel.call_args.args[1])
+        self.assertFalse(self.has_triples(revision, INDIVIDUAL))
+        self.assertFalse(self.has_triples(revision, self.NEIGHBOR))
+        self.assertTrue(revision.undo())
+        self.assertTrue(self.has_triples(revision, INDIVIDUAL))
+        self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
+        self.assertFalse(revision.can_undo)
+
+    def test_no_removes_only_the_selected_individual(self):
+        review, revision = self.make_review()
+
+        self.remove(review, False)
+
+        self.assertFalse(self.has_triples(revision, INDIVIDUAL))
+        self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
+        review._render_tree.assert_called_once()
+
+    def test_cancel_removes_nothing(self):
+        review, revision = self.make_review()
+
+        self.remove(review, None)
+
+        self.assertTrue(self.has_triples(revision, INDIVIDUAL))
+        self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
+        self.assertFalse(revision.can_undo)
+        review._render_tree.assert_not_called()
+
+    def test_no_question_when_the_neighbor_keeps_another_relation(self):
+        review, revision = self.make_review(neighbor_has_other_link=True)
+
+        box = self.remove(review, True)
+
+        box.askyesnocancel.assert_not_called()
+        self.assertFalse(self.has_triples(revision, INDIVIDUAL))
+        self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
+
+    def test_neighbor_with_occurrence_is_not_offered(self):
+        review, revision = self.make_review(neighbor_occurrence=OCCURRENCE)
+
+        box = self.remove(review, True)
+
+        box.askyesnocancel.assert_not_called()
+        self.assertFalse(self.has_triples(revision, INDIVIDUAL))
+        self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
+
+
 class IdentityBlockTest(unittest.TestCase):
     def make_window(self, context):
         return SimpleNamespace(
