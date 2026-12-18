@@ -24,6 +24,7 @@ from ontology_population.bindings import (
     source_bindings,
     source_individual_iri,
 )
+from ontology_population.review import ReviewFrame
 
 ONTOLOGY = """
 @prefix ex: <https://example.test/population#> .
@@ -414,6 +415,40 @@ class PopulationSourcesTest(unittest.TestCase):
             source_bindings(graph, observation, reserved),
         )
         self.assertEqual(before, set(graph))
+
+    def test_individual_is_mapped_back_to_its_source_occurrence(self):
+        from ontology_population.revision import GraphRevision
+
+        observation, graph, reserved = self.binding_fixture()
+        individual = URIRef(reserved["e1"])
+        occurrence = URIRef(observation["entities"][0]["id"])
+        new_individual = URIRef("urn:test:population:new-individual")
+        item = URIRef("https://example.test/population#Item")
+        graph.add((individual, RDF.type, item))
+        graph.add((new_individual, RDF.type, item))
+        frame = ReviewFrame(
+            analysis_id="analysis-1",
+            frame_id="frame-1",
+            image_path=None,
+            observation=observation,
+            graph=graph,
+            session_id="session-1",
+            image_sha256="0" * 64,
+            ontology_source_sha256="0" * 64,
+            entity_iris_by_source_id=reserved,
+            population_provenance={},
+        )
+
+        self.assertEqual(
+            occurrence, frame.occurrence_for_individual(individual)
+        )
+        self.assertIsNone(frame.occurrence_for_individual(new_individual))
+
+        revision = GraphRevision(graph)
+        self.assertTrue(revision.remove_individual(individual))
+        self.assertIsNone(
+            frame.occurrence_for_individual(individual, revision.graph)
+        )
 
     def test_binding_follows_current_graph_after_edit_and_undo(self):
         from ontology_population.revision import GraphRevision

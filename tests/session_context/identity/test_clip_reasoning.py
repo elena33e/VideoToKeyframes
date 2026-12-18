@@ -20,6 +20,7 @@ from session_context.identity.clip_matching.grouping import MatchGroup
 from session_context.identity.clip_matching.matcher import (
     MatchCandidate,
     MatchOccurrence,
+    clip_occurrences,
 )
 from session_context.identity.clip_matching.scoring import CandidateScore
 from session_context.identity.graph import (
@@ -87,6 +88,7 @@ class ClipReasoningTest(unittest.TestCase):
 
         frame_by_occurrence = occurrence_frames(self.context)
         self.graphs = {}
+        self.revisions_by_occurrence = {}
         self.individuals = {}
         self.frame_ids = {}
         occurrences = []
@@ -97,6 +99,9 @@ class ClipReasoningTest(unittest.TestCase):
             graph.add((individual, RDF.type, ITEM))
 
             self.graphs[occurrence] = graph
+            self.revisions_by_occurrence[occurrence] = revisions[
+                frame.analysis_id
+            ]
             self.individuals[occurrence] = individual
             self.frame_ids[occurrence] = frame_by_occurrence[occurrence]
             occurrences.append(occurrence)
@@ -464,6 +469,54 @@ class ClipReasoningTest(unittest.TestCase):
         prepared = self.prepare(proposals, group)
 
         self.record_decision(self.c, self.d, "unresolved")
+
+        with self.assertRaisesRegex(ValueError, "s-au schimbat după verificare"):
+            self.apply(prepared)
+
+    # --- ștergerea unui individ din revizie ----------------------------
+
+    def remove_individual_of(self, occurrence):
+        revision = self.revisions_by_occurrence[occurrence]
+        removed = revision.remove_individual(self.individuals[occurrence])
+        self.assertTrue(removed)
+        return revision
+
+    def test_deleted_individual_leaves_the_clip_abox(self):
+        revision = self.remove_individual_of(self.a)
+
+        abox = prepare_clip_abox(
+            self.context, self.population, self.source, use_revisions=True,
+        )
+        listed = set()
+        for item in clip_occurrences(self.context, abox):
+            listed.add(item.occurrence_iri)
+
+        self.assertNotIn(self.a, abox.bindings)
+        self.assertEqual({self.b, self.c, self.d}, listed)
+        remaining = list(abox.graph.triples((self.individuals[self.a], None, None)))
+        self.assertEqual([], remaining)
+
+        self.assertTrue(revision.undo())
+        restored = prepare_clip_abox(
+            self.context, self.population, self.source, use_revisions=True,
+        )
+        self.assertIn(self.a, restored.bindings)
+
+    def test_deleting_an_individual_invalidates_the_proposals(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+
+        self.remove_individual_of(self.a)
+
+        with self.assertRaisesRegex(ValueError, "Datele sesiunii s-au schimbat"):
+            self.verify(proposals, group)
+
+    def test_apply_rejects_an_individual_deleted_after_verification(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+        prepared = self.prepare(proposals, group)
+
+        self.remove_individual_of(self.a)
 
         with self.assertRaisesRegex(ValueError, "s-au schimbat după verificare"):
             self.apply(prepared)

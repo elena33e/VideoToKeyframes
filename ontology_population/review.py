@@ -54,6 +54,18 @@ class ReviewFrame:
             self.entity_iris_by_source_id,
         )
 
+    def occurrence_for_individual(
+        self,
+        individual: URIRef,
+        graph: Graph | None = None,
+    ) -> URIRef | None:
+        """Apariția observată legată de individ; None pentru un individ nou."""
+        for occurrence, bound in self.source_bindings(graph).items():
+            if bound == individual:
+                return occurrence
+
+        return None
+
 
 
 @dataclass(frozen=True)

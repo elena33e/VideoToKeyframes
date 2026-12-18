@@ -10,8 +10,8 @@ Relation = tuple[URIRef, URIRef, URIRef]
 
 @dataclass(frozen=True)
 class TripleChange:
-    removed: Relation | None
-    added: Relation | None = None
+    removed: tuple[Relation, ...] = ()
+    added: tuple[Relation, ...] = ()
 
 
 class GraphRevision:
@@ -67,7 +67,24 @@ class GraphRevision:
     def remove_relation(self, relation: Relation) -> bool:
         if relation[1] == RDF.type:
             return False
-        return self._apply_change(TripleChange(removed=relation))
+        return self._apply_change(TripleChange(removed=(relation,)))
+
+    def remove_individual(self, individual: URIRef) -> bool:
+        """Șterge un individ tipizat și toate relațiile în care apare."""
+        if (
+            not isinstance(individual, URIRef)
+            or not any(self.graph.objects(individual, RDF.type))
+        ):
+            return False
+
+        triples = set()
+        for triple in self.graph.triples((individual, None, None)):
+            triples.add(triple)
+        for triple in self.graph.triples((None, None, individual)):
+            triples.add(triple)
+
+        removed = tuple(sorted(triples, key=str))
+        return self._apply_change(TripleChange(removed=removed))
 
     def object_properties(self) -> set[URIRef]:
         if self.ontology_graph is None:
@@ -102,16 +119,17 @@ class GraphRevision:
         ):
             return False
 
-        return self._apply_change(TripleChange(removed=None, added=relation))
+        return self._apply_change(TripleChange(added=(relation,)))
 
     def replace_relation_target(self, relation: Relation, target: URIRef) -> bool:
         subject, predicate, _ = relation
         if predicate == RDF.type or target not in self.relation_targets():
             return False
 
-        return self._apply_change(
-            TripleChange(removed=relation, added=(subject, predicate, target))
-        )
+        return self._apply_change(TripleChange(
+            removed=(relation,),
+            added=((subject, predicate, target),),
+        ))
 
     def replace_type(
         self, individual: URIRef, old_class: URIRef, new_class: URIRef
@@ -120,8 +138,8 @@ class GraphRevision:
             return False
 
         return self._apply_change(TripleChange(
-            removed=(individual, RDF.type, old_class),
-            added=(individual, RDF.type, new_class),
+            removed=((individual, RDF.type, old_class),),
+            added=((individual, RDF.type, new_class),),
         ))
 
     def add_type(self, individual: URIRef, class_iri: URIRef) -> bool:
@@ -129,23 +147,24 @@ class GraphRevision:
             return False
 
         return self._apply_change(TripleChange(
-            removed=None,
-            added=(individual, RDF.type, class_iri),
+            added=((individual, RDF.type, class_iri),),
         ))
 
     def _apply_change(self, change: TripleChange) -> bool:
-        removed, added = change.removed, change.added
-        if removed is None and added is None:
-            return False
-        if removed is not None and removed not in self.graph:
-            return False
-        if added is not None and added in self.graph:
+        if not change.removed and not change.added:
             return False
 
-        if removed is not None:
-            self.graph.remove(removed)
-        if added is not None:
-            self.graph.add(added)
+        for triple in change.removed:
+            if triple not in self.graph:
+                return False
+        for triple in change.added:
+            if triple in self.graph:
+                return False
+
+        for triple in change.removed:
+            self.graph.remove(triple)
+        for triple in change.added:
+            self.graph.add(triple)
 
         self._history.append(change)
         self._notify()
@@ -156,10 +175,10 @@ class GraphRevision:
             return False
 
         change = self._history[-1]
-        if change.added is not None:
-            self.graph.remove(change.added)
-        if change.removed is not None:
-            self.graph.add(change.removed)
+        for triple in change.added:
+            self.graph.remove(triple)
+        for triple in change.removed:
+            self.graph.add(triple)
 
         self._history.pop()
         self._notify()

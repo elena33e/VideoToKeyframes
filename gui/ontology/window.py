@@ -55,6 +55,7 @@ from session_context.identity.resolution.reasoning import (
     verify_selected_match_groups,
 )
 from session_context.graph import snapshot_session_context
+from session_context.identity.graph import object_for_occurrence
 from session_context.identity.clip_matching.matcher import MatchOccurrence
 from session_context.identity.clip_matching.grouping import MatchGroup
 from session_context.models import SessionContext
@@ -1184,6 +1185,25 @@ class OntologyWindow(ttk.Frame):
         else:
             self.events.put(("done", None))
 
+    def _identity_block(self, occurrence: URIRef) -> str | None:
+        """Motivul pentru care apariția nu poate fi ștearsă din minigraf."""
+        if self.get_session_context is not None:
+            context = self.get_session_context()
+        else:
+            context = self.session_context
+
+        if context is None:
+            return None
+
+        if object_for_occurrence(context, occurrence) is None:
+            return None
+
+        return (
+            "Apariția are o asociere de identitate; "
+            "nu poate fi ștearsă din minigraf."
+        )
+
+
     def _record_report(
             self,
             report: dict[str, Any],
@@ -2081,6 +2101,7 @@ class OntologyWindow(ttk.Frame):
                     get_external_busy=lambda: (
                             self.generating or self.checking_ontology
                     ),
+                    get_identity_block=self._identity_block,
                 )
                 self.review.reasoner.set(engine)
                 self.review.pack(fill="both", expand=True)
@@ -2107,6 +2128,7 @@ class OntologyWindow(ttk.Frame):
                 "Verificarea logică rulează în fundal."
                 + self._context_status()
             )
+
 
         elif kind == "reasoning_started":
             analysis_id, index, total, engine = payload
