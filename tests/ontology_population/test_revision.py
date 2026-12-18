@@ -2,7 +2,7 @@
 
 import unittest
 
-from rdflib import Graph, RDF, URIRef
+from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
 from ontology_population.revision import GraphRevision
 
@@ -10,6 +10,8 @@ from ontology_population.revision import GraphRevision
 CLASS_A = URIRef("urn:test:A")
 CLASS_B = URIRef("urn:test:B")
 ITEM = URIRef("urn:test:item")
+OTHER = URIRef("urn:test:other")
+RELATION = URIRef("urn:test:relatedTo")
 
 
 class GraphRevisionListenerTest(unittest.TestCase):
@@ -46,6 +48,64 @@ class GraphRevisionListenerTest(unittest.TestCase):
         self.revision.add_type(ITEM, CLASS_B)
 
         self.assertEqual(1, len(self.calls))
+
+
+class GraphRevisionRemoveIndividualTest(unittest.TestCase):
+    def setUp(self):
+        graph = Graph(identifier=URIRef("urn:test:graph"))
+        graph.add((ITEM, RDF.type, CLASS_A))
+        graph.add((ITEM, RDFS.label, Literal("item")))
+        graph.add((ITEM, RELATION, OTHER))
+        graph.add((OTHER, RDF.type, CLASS_B))
+        graph.add((OTHER, RDFS.label, Literal("other")))
+        graph.add((OTHER, RELATION, ITEM))
+        self.original = set(graph)
+        self.revision = GraphRevision(
+            graph,
+            allowed_classes=frozenset({CLASS_A, CLASS_B}),
+        )
+        self.calls = []
+        self.revision.add_listener(self.calls.append)
+
+    def test_removes_triples_with_the_individual_as_subject_or_object(self):
+        self.assertTrue(self.revision.remove_individual(ITEM))
+
+        self.assertEqual(
+            {
+                (OTHER, RDF.type, CLASS_B),
+                (OTHER, RDFS.label, Literal("other")),
+            },
+            set(self.revision.graph),
+        )
+
+    def test_one_undo_restores_the_whole_removal(self):
+        self.revision.remove_individual(ITEM)
+        self.assertEqual([self.revision], self.calls)
+
+        self.assertTrue(self.revision.undo())
+
+        self.assertEqual(self.original, set(self.revision.graph))
+        self.assertFalse(self.revision.can_undo)
+        self.assertEqual([self.revision, self.revision], self.calls)
+
+    def test_self_relation_is_removed_and_restored(self):
+        self.revision.graph.add((ITEM, RELATION, ITEM))
+        before = set(self.revision.graph)
+
+        self.assertTrue(self.revision.remove_individual(ITEM))
+        self.assertNotIn((ITEM, RELATION, ITEM), self.revision.graph)
+
+        self.assertTrue(self.revision.undo())
+        self.assertEqual(before, set(self.revision.graph))
+
+    def test_node_without_a_type_is_not_removed(self):
+        for node in (CLASS_A, URIRef("urn:test:missing")):
+            with self.subTest(node=node):
+                self.assertFalse(self.revision.remove_individual(node))
+
+        self.assertEqual(self.original, set(self.revision.graph))
+        self.assertFalse(self.revision.can_undo)
+        self.assertEqual([], self.calls)
 
 
 if __name__ == "__main__":

@@ -415,10 +415,12 @@ class OntologyReview(ttk.Frame):
             ontology_source: OntologySource | None = None,
             reasoning_cache: ReasoningCache | None = None,
             get_external_busy: Callable[[], bool] | None = None,
+            get_identity_block: Callable[[URIRef], str | None] | None = None,
     ) -> None:
         super().__init__(parent, padding=12)
         self.ontology_source = ontology_source
         self._get_external_busy = get_external_busy
+        self._get_identity_block = get_identity_block
         self.reasoning_cache = (
             reasoning_cache
             if reasoning_cache is not None
@@ -497,6 +499,14 @@ class OntologyReview(ttk.Frame):
             command=self._add_relation,
         )
         self.add_relation_button.pack(anchor="w", pady=(6, 0))
+
+        self.remove_individual_button = ttk.Button(
+            detail_panel,
+            text="Șterge individul",
+            state="disabled",
+            command=self._remove_selected_individual,
+        )
+        self.remove_individual_button.pack(anchor="w", pady=(6, 0))
 
         relations_panel = ttk.Frame(detail_panel)
         relations_panel.pack(fill="both", expand=True, pady=(8, 0))
@@ -833,6 +843,10 @@ class OntologyReview(ttk.Frame):
         self._sync_edit_buttons()
 
     def _sync_edit_buttons(self, _event=None) -> None:
+        individual_state = "disabled"
+        if self._selected_individual() is not None:
+            individual_state = "normal"
+        self.remove_individual_button.configure(state=individual_state)
         can_add_relation = (
             self.ontology_source is not None
             and self._selected_individual() is not None
@@ -868,6 +882,31 @@ class OntologyReview(ttk.Frame):
     def _selected_individual(self) -> URIRef | None:
         selected = self.tree.selection()
         return self.individuals_by_row.get(selected[0]) if selected else None
+
+    def _remove_selected_individual(self) -> None:
+        individual = self._selected_individual()
+        if individual is None:
+            return
+
+        frame = self.frames[self.selector.current()]
+        revision = self._current_revision()
+
+        occurrence = frame.occurrence_for_individual(
+            individual, revision.graph
+        )
+        if occurrence is not None and self._get_identity_block is not None:
+            try:
+                reason = self._get_identity_block(occurrence)
+            except ValueError as exc:
+                # Dacă starea identității nu poate fi citită, nu ștergem.
+                reason = str(exc)
+
+            if reason is not None:
+                messagebox.showinfo("Șterge individul", reason, parent=self)
+                return
+
+        if revision.remove_individual(individual):
+            self._render_tree()
 
     def _choose_relation_target(
             self, revision: GraphRevision, subject: URIRef, predicate: URIRef,

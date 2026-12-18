@@ -197,6 +197,63 @@ class PopulationGraphsTest(unittest.TestCase):
             record_population_revision(self.context, frame, revision),
         )
 
+    def connected_frame(self):
+        """Primul cadru: un individ legat în ambele sensuri de altul."""
+        frame = self.frames[0]
+        individual = URIRef("urn:test:individual-0")
+        other = URIRef("urn:test:individual-linked")
+        relation = URIRef("urn:test:related")
+
+        frame.graph.add((other, RDF.type, URIRef("urn:test:Class")))
+        frame.graph.add((individual, relation, other))
+        frame.graph.add((other, relation, individual))
+        return frame, individual, other, relation
+
+    def test_individual_removal_is_stored_as_net_difference(self):
+        frame, individual, other, relation = self.connected_frame()
+        record_population_frames(self.context, self.frames)
+        revision = self.make_revision(frame)
+
+        self.assertTrue(revision.remove_individual(individual))
+
+        counts = record_population_revision(self.context, frame, revision)
+
+        node = population_node_iri(self.context.session_id, frame.analysis_id)
+        index = self.context.dataset.graph(
+            populations_graph_iri(self.context.session_id)
+        )
+        added = self.context.dataset.graph(index.value(node, CTX.addedGraph))
+        removed = self.context.dataset.graph(
+            index.value(node, CTX.removedGraph)
+        )
+        original = self.context.dataset.graph(frame.graph.identifier)
+
+        expected_removed = {
+            (individual, RDF.type, URIRef("urn:test:Class")),
+            (individual, relation, other),
+            (other, relation, individual),
+        }
+        self.assertEqual((0, 3), counts)
+        self.assertEqual(set(), set(added))
+        self.assertEqual(expected_removed, set(removed))
+        self.assertIn((other, RDF.type, URIRef("urn:test:Class")), revision.graph)
+        for triple in expected_removed:
+            self.assertIn(triple, original)
+
+    def test_undo_after_individual_removal_leaves_an_empty_difference(self):
+        frame, individual, _, _ = self.connected_frame()
+        record_population_frames(self.context, self.frames)
+        revision = self.make_revision(frame)
+
+        revision.remove_individual(individual)
+        record_population_revision(self.context, frame, revision)
+        revision.undo()
+
+        self.assertEqual(
+            (0, 0),
+            record_population_revision(self.context, frame, revision),
+        )
+
     def test_revision_requires_a_recorded_original(self):
         frame = self.frames[0]
 
