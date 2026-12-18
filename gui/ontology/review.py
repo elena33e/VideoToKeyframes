@@ -296,6 +296,28 @@ def _reasoning_description(
     lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau identitatea obiectelor."])
     return summary, "\n".join(lines), colors.get(state, "firebrick")
 
+
+def _identity_block_reason(
+        get_identity_block: Callable[[URIRef], str | None] | None,
+        frame: ReviewFrame,
+        graph: Graph,
+        individual: URIRef,
+) -> str | None:
+    """Motivul pentru care individul nu poate dispărea din minigraf."""
+    if get_identity_block is None:
+        return None
+
+    occurrence = frame.occurrence_for_individual(individual, graph)
+    if occurrence is None:
+        return None
+
+    try:
+        return get_identity_block(occurrence)
+    except ValueError as exc:
+        # Dacă starea identității nu poate fi citită, nu modificăm minigraful.
+        return str(exc)
+
+
 class IriChoiceDialog(simpledialog.Dialog):
     def __init__(
         self,
@@ -891,19 +913,12 @@ class OntologyReview(ttk.Frame):
         frame = self.frames[self.selector.current()]
         revision = self._current_revision()
 
-        occurrence = frame.occurrence_for_individual(
-            individual, revision.graph
+        reason = _identity_block_reason(
+            self._get_identity_block, frame, revision.graph, individual
         )
-        if occurrence is not None and self._get_identity_block is not None:
-            try:
-                reason = self._get_identity_block(occurrence)
-            except ValueError as exc:
-                # Dacă starea identității nu poate fi citită, nu ștergem.
-                reason = str(exc)
-
-            if reason is not None:
-                messagebox.showinfo("Șterge individul", reason, parent=self)
-                return
+        if reason is not None:
+            messagebox.showinfo("Șterge individul", reason, parent=self)
+            return
 
         if revision.remove_individual(individual):
             self._render_tree()
@@ -1027,8 +1042,21 @@ class OntologyReview(ttk.Frame):
             self._render_tree((individual, dialog.result))
 
     def _undo_edit(self) -> None:
+        frame = self.frames[self.selector.current()]
+        revision = self._current_revision()
+
+        for individual in revision.individuals_lost_by_undo():
+            reason = _identity_block_reason(
+                self._get_identity_block, frame, revision.graph, individual
+            )
+            if reason is not None:
+                messagebox.showinfo(
+                    "Anulează ultima modificare", reason, parent=self
+                )
+                return
+
         selection = self._selected_type()
-        if self._current_revision().undo():
+        if revision.undo():
             self._render_tree(selection)
 
     def _refresh_reasoning(self) -> None:

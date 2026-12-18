@@ -170,6 +170,33 @@ class GraphRevision:
         self._notify()
         return True
 
+    def individuals_lost_by_undo(self) -> tuple[URIRef, ...]:
+        """Indivizii care ar rămâne fără clasă după următoarea anulare."""
+        if not self._history:
+            return ()
+
+        change = self._history[-1]
+        candidates = []
+        for subject, predicate, _ in change.added:
+            if predicate == RDF.type and subject not in candidates:
+                candidates.append(subject)
+
+        lost = []
+        for individual in candidates:
+            remaining = set(self.graph.objects(individual, RDF.type))
+            for subject, predicate, class_iri in change.added:
+                if subject == individual and predicate == RDF.type:
+                    remaining.discard(class_iri)
+            for subject, predicate, class_iri in change.removed:
+                if subject == individual and predicate == RDF.type:
+                    remaining.add(class_iri)
+            remaining.discard(OWL.NamedIndividual)
+
+            if not remaining:
+                lost.append(individual)
+
+        return tuple(lost)
+
     def undo(self) -> bool:
         if not self._history:
             return False

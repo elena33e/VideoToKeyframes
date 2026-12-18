@@ -2,7 +2,7 @@
 
 import unittest
 
-from rdflib import Graph, Literal, RDF, RDFS, URIRef
+from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 
 from ontology_population.revision import GraphRevision
 
@@ -106,6 +106,44 @@ class GraphRevisionRemoveIndividualTest(unittest.TestCase):
         self.assertEqual(self.original, set(self.revision.graph))
         self.assertFalse(self.revision.can_undo)
         self.assertEqual([], self.calls)
+
+
+class GraphRevisionUndoLossTest(unittest.TestCase):
+    def setUp(self):
+        graph = Graph(identifier=URIRef("urn:test:graph"))
+        graph.add((OTHER, RDF.type, CLASS_B))
+        self.revision = GraphRevision(
+            graph,
+            allowed_classes=frozenset({CLASS_A, CLASS_B}),
+        )
+
+    def test_nothing_is_lost_without_history(self):
+        self.assertEqual((), self.revision.individuals_lost_by_undo())
+
+    def test_undoing_the_first_type_loses_the_individual(self):
+        self.assertTrue(self.revision.add_type(ITEM, CLASS_A))
+
+        self.assertEqual((ITEM,), self.revision.individuals_lost_by_undo())
+
+    def test_undoing_a_type_replacement_keeps_the_individual(self):
+        self.assertTrue(self.revision.add_type(ITEM, CLASS_A))
+        self.assertTrue(self.revision.replace_type(ITEM, CLASS_A, CLASS_B))
+
+        self.assertEqual((), self.revision.individuals_lost_by_undo())
+
+    def test_undoing_a_removal_loses_nothing(self):
+        self.assertTrue(self.revision.add_type(ITEM, CLASS_A))
+        self.assertTrue(self.revision.remove_individual(ITEM))
+
+        self.assertEqual((), self.revision.individuals_lost_by_undo())
+
+    def test_named_individual_type_does_not_count_as_a_class(self):
+        graph = Graph(identifier=URIRef("urn:test:graph"))
+        graph.add((ITEM, RDF.type, OWL.NamedIndividual))
+        revision = GraphRevision(graph, allowed_classes=frozenset({CLASS_A}))
+        self.assertTrue(revision.add_type(ITEM, CLASS_A))
+
+        self.assertEqual((ITEM,), revision.individuals_lost_by_undo())
 
 
 if __name__ == "__main__":
