@@ -4,9 +4,16 @@ import unittest
 
 from evaluation.frame_gold import FrameGold
 from evaluation.identity_metrics import group_scores, pair_scores, shares_class
+from evaluation.matcher_diagnosis import (
+    NOT_CANDIDATE,
+    RECOGNIZED,
+    STAGES,
+    PairDiagnosis,
+)
 from evaluation.population_metrics import evaluate_population, same_class
 from evaluation.report import (
     build_report,
+    diagnosis_section,
     identity_section,
     population_section,
     render_report_html,
@@ -139,6 +146,69 @@ class ReportTest(unittest.TestCase):
         text = json.dumps(self.report(), ensure_ascii=False)
 
         self.assertIn("\"session_id\": \"s1\"", text)
+
+
+class DiagnosisSectionTest(unittest.TestCase):
+    def diagnoses(self):
+        make = identity_fixtures.appearance
+        recognized = PairDiagnosis(
+            make("a", "f1", "ou1", "Ou_incondeiat"),
+            make("b", "f2", "ou1", "Ou"),
+            RECOGNIZED, None, 0.9, 1.0,
+        )
+        lost = PairDiagnosis(
+            make("c", "f1", "ou2", "Ou"),
+            make("d", "f2", "ou2", "Ou_incondeiat"),
+            NOT_CANDIDATE, "unknown", None, None,
+        )
+        return (recognized, lost)
+
+    def test_counts_every_stage_and_the_excluded_pairs(self):
+        section = diagnosis_section(self.diagnoses(), 3)
+
+        self.assertEqual(section["pairs_total"], 2)
+        self.assertEqual(section["excluded_pairs"], 3)
+        self.assertEqual(set(section["stages"]), set(STAGES))
+        self.assertEqual(section["stages"][RECOGNIZED], 1)
+        self.assertEqual(section["stages"][NOT_CANDIDATE], 1)
+
+    def test_class_pair_does_not_depend_on_the_order_of_the_appearances(self):
+        section = diagnosis_section(self.diagnoses(), 0)
+
+        self.assertEqual(list(section["by_class_pair"]), ["Ou | Ou_incondeiat"])
+        counts = section["by_class_pair"]["Ou | Ou_incondeiat"]
+        self.assertEqual(counts[RECOGNIZED], 1)
+        self.assertEqual(counts[NOT_CANDIDATE], 1)
+
+    def test_pairs_follow_the_order_of_the_stages(self):
+        section = diagnosis_section(self.diagnoses(), 0)
+
+        stages = []
+        for entry in section["pairs"]:
+            stages.append(entry["stage"])
+        self.assertEqual(stages, [NOT_CANDIDATE, RECOGNIZED])
+        self.assertEqual(section["pairs"][0]["detail"], "unknown")
+        self.assertIsNone(section["pairs"][0]["score"])
+        self.assertEqual(section["pairs"][1]["score"], 0.9)
+
+    def test_empty_diagnosis_is_valid_and_serializable(self):
+        import json
+
+        section = diagnosis_section((), 0)
+
+        self.assertEqual(section["pairs"], [])
+        self.assertEqual(section["by_class_pair"], {})
+        self.assertEqual(section["stages"][RECOGNIZED], 0)
+        json.dumps(section, ensure_ascii=False)
+
+    def test_section_fits_in_the_report_as_json(self):
+        import json
+
+        section = diagnosis_section(self.diagnoses(), 0)
+
+        text = json.dumps(section, ensure_ascii=False)
+
+        self.assertIn("\"stage\": \"recognized\"", text)
 
 
 if __name__ == "__main__":

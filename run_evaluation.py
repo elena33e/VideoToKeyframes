@@ -24,11 +24,12 @@ from evaluation.identity_metrics import (
     align_appearances,
 group_scores,
     pair_scores,
-    propose_groups,
     same_group,
     shares_class,
     unambiguous,
 )
+from evaluation.matcher_diagnosis import STAGES, diagnose_pairs, positive_pairs
+from evaluation.matcher_run import run_matcher
 from evaluation.population_load import (
     frame_ids_by_image,
     population_records,
@@ -36,7 +37,12 @@ from evaluation.population_load import (
     predicted_individuals,
 )
 from evaluation.population_metrics import evaluate_population, same_class
-from evaluation.report import build_report, identity_section, render_report_html
+from evaluation.report import (
+    build_report,
+    diagnosis_section,
+    identity_section,
+    render_report_html,
+)
 from ontology.catalog import load_ontology_with_source
 from ontology.names import local_name
 from session_context.persistence import load_session_context
@@ -189,7 +195,7 @@ def main() -> None:
     identity_population = evaluate_population(gold, entities_revised, phased)
     aligned = align_appearances(identity_population.frames, hierarchy.related)
     clear = unambiguous(aligned)
-    groups = propose_groups(
+    matcher = run_matcher(
         context,
         records,
         entities_revised,
@@ -197,6 +203,7 @@ def main() -> None:
         minimum_score=arguments.min_score,
         minimum_coverage=arguments.min_coverage,
     )
+    groups = matcher.groups
     grouped = same_group(groups)
     group_views = {
         "groups_all": group_scores(aligned, groups),
@@ -220,6 +227,18 @@ def main() -> None:
         },
         group_views,
     )
+
+    diagnoses = diagnose_pairs(
+        clear,
+        matcher.occurrences,
+        matcher.scores,
+        matcher.groups,
+        minimum_score=arguments.min_score,
+        minimum_coverage=arguments.min_coverage,
+        type_status=matcher.type_status,
+    )
+    excluded_pairs = len(positive_pairs(aligned)) - len(diagnoses)
+    identity["matcher_diagnosis"] = diagnosis_section(diagnoses, excluded_pairs)
 
     report = build_report(
         session_id=context.session_id,
@@ -276,6 +295,14 @@ def main() -> None:
         f"{recognized['entities']} entități; "
         f"uniforme {recognized['uniform']}/{recognized['groups']}"
     )
+
+    diagnosis = identity["matcher_diagnosis"]
+    print(
+        f"Diagnostic matcher ({diagnosis['pairs_total']} perechi neambigue, "
+        f"{diagnosis['excluded_pairs']} excluse):"
+    )
+    for stage in STAGES:
+        print(f"  {stage}: {diagnosis['stages'][stage]}")
 
     print(f"JSON: {json_path}")
     print(f"HTML: {html_path}")

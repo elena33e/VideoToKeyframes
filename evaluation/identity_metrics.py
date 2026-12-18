@@ -6,17 +6,7 @@ from itertools import combinations
 
 from rdflib import URIRef
 
-from ontology.reader import OntologySource
-from reasoning.identity import combine_identity_graphs
-from session_context.identity.abox import ClipABox
-from session_context.identity.clip_matching.grouping import (
-    MatchGroup,
-    build_match_groups,
-)
-from session_context.identity.clip_matching.scoring import iter_clip_scores
-from session_context.models import SessionContext
-
-from .population_load import FramePopulation, PredictedEntity
+from session_context.identity.clip_matching.grouping import MatchGroup
 from .population_metrics import (
     ClassCompatibility,
     FrameResult,
@@ -270,40 +260,3 @@ def shares_class(left: AlignedAppearance, right: AlignedAppearance) -> bool:
         if class_iri in right.classes:
             return True
     return False
-
-
-def propose_groups(
-    context: SessionContext,
-    records: tuple[FramePopulation, ...],
-    entities_by_frame: dict[str, tuple[PredictedEntity, ...]],
-    ontology_source: OntologySource,
-    *,
-    minimum_score: float,
-    minimum_coverage: float,
-) -> tuple[MatchGroup, ...]:
-    """Grupurile matcher-ului pe grafurile revizuite, ca în aplicație.
-
-    Nu include decizii de identitate existente: evaluăm matcher-ul singur.
-    """
-    graphs = []
-    bindings = {}
-
-    for record in records:
-        graphs.append(record.revised)
-        for entity in entities_by_frame.get(record.frame_id, ()):
-            bindings[entity.occurrence_iri] = entity.individual_iri
-
-    abox = ClipABox(
-        graph=combine_identity_graphs(graphs),
-        bindings=bindings,
-        graph_fingerprints={},
-        frame_ids_by_analysis={},
-    )
-    scores = iter_clip_scores(context, abox, ontology_source)
-
-    return build_match_groups(
-        scores,
-        ontology_source,
-        minimum_score=minimum_score,
-        minimum_coverage=minimum_coverage,
-    )
