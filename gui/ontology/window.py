@@ -52,7 +52,6 @@ from reasoning.cache import ReasoningCache
 from session_context.identity.resolution.reasoning import (
     ClipMatchProposals,
     propose_clip_match_groups,
-    verify_selected_match_groups,
 )
 from session_context.graph import snapshot_session_context
 from session_context.identity.graph import object_for_occurrence
@@ -85,6 +84,7 @@ from rdflib import URIRef
 from gui.ontology.group_choice import ask_target_group
 from session_context.identity.resolution.confirmation import (
     PreparedClipMatchConfirmation,
+    check_selected_match_groups,
     prepare_clip_match_confirmation,
 )
 from session_context.identity.resolution.editing import (
@@ -2040,7 +2040,7 @@ class OntologyWindow(ttk.Frame):
                     )
                     event = ("clip_confirmation_ready", prepared)
                 else:
-                    check = verify_selected_match_groups(
+                    check = check_selected_match_groups(
                         proposals, groups, **inputs,
                     )
                     event = ("clip_selection_done", check)

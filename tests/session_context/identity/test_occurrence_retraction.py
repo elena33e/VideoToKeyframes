@@ -8,6 +8,7 @@ from pathlib import Path
 from session_context.graph import build_session_context, entities_for_frame
 from session_context.identity.graph import (
     active_decisions,
+    confirmed_groups,
     decision_occurrences,
     object_for_occurrence,
     record_identity_decision,
@@ -129,6 +130,30 @@ class OccurrenceRetractionTest(unittest.TestCase):
             },
             json.loads(reconnection.justification),
         )
+
+    def confirmed_indexes(self):
+        """Grupurile confirmate, ca mulțimi de indici."""
+        groups = []
+        for members in confirmed_groups(self.context):
+            indexes = set()
+            for member in members:
+                indexes.add(self.occurrences.index(member))
+            groups.append(indexes)
+        return groups
+
+    def test_confirmed_groups_follow_the_retractions(self):
+        self.assertEqual([], self.confirmed_indexes())
+
+        self.confirm((0, 1), (1, 2))
+        self.confirm((3, 4))
+        self.assertCountEqual([{0, 1, 2}, {3, 4}], self.confirmed_indexes())
+
+        apply_occurrence_retraction(self.context, self.prepare(1))
+        self.assertCountEqual([{0, 2}, {3, 4}], self.confirmed_indexes())
+
+        # Un grup de două apariții dispare când iese una dintre ele.
+        apply_occurrence_retraction(self.context, self.prepare(3))
+        self.assertEqual([{0, 2}], self.confirmed_indexes())
 
     def test_result_does_not_depend_on_how_members_were_linked(self):
         cases = (

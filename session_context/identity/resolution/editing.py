@@ -101,6 +101,22 @@ def _add_separations(
             result.append(pair)
     return tuple(result)
 
+def _require_separable(
+    proposals: ClipMatchProposals,
+    removed: MatchOccurrence,
+    remaining: list[MatchOccurrence],
+) -> None:
+    """Refuză despărțirea a două apariții din același grup confirmat."""
+    for confirmed in proposals.confirmed_groups:
+        if removed.occurrence_iri not in confirmed:
+            continue
+
+        for member in remaining:
+            if member.occurrence_iri in confirmed:
+                raise ValueError(
+                    "Apariția face parte dintr-un grup confirmat. "
+                    "Folosește «Scoate din grupul confirmat…» din Revizie."
+                )
 
 def remove_member(
     proposals: ClipMatchProposals,
@@ -112,6 +128,7 @@ def remove_member(
     Apariția scoasă rămâne negrupată. Dacă grupul rămâne cu mai puțin de
     doi membri, dispare, iar separarea se păstrează. Dacă legăturile
     rămase nu mai leagă toți membrii, se adaugă legături manuale.
+    Se refuză dacă apariția este în același grup confirmat cu un membru rămas.
     """
     group = _group_at(proposals, group_index)
     if not 0 <= position < len(group.members):
@@ -123,6 +140,8 @@ def remove_member(
     for index, member in enumerate(group.members):
         if index != position:
             remaining.append(member)
+
+    _require_separable(proposals, removed, remaining)
 
     kept_links = []
     for link in group.links:

@@ -20,6 +20,7 @@ from session_context.models import SessionContext
 
 from ..graph import (
     active_decisions,
+    confirmed_groups,
     decision_occurrences,
     object_for_occurrence,
 )
@@ -72,6 +73,7 @@ class ClipMatchProposals:
     snapshot: ClipMatchSnapshot
     separations: tuple[tuple[URIRef, URIRef], ...] = ()
     occurrences: tuple[MatchOccurrence, ...] = ()
+    confirmed_groups: tuple[frozenset[URIRef], ...] = ()
 
     @property
     def ungrouped(self) -> tuple[MatchOccurrence, ...]:
@@ -141,7 +143,10 @@ def propose_clip_match_groups(
     )
     occurrences = clip_occurrences(context, abox)
     return ClipMatchProposals(
-        groups=groups, snapshot=snapshot, occurrences=occurrences,
+        groups=groups,
+        snapshot=snapshot,
+        occurrences=occurrences,
+        confirmed_groups=confirmed_groups(context),
     )
 
 

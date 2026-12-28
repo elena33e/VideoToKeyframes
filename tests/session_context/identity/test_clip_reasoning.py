@@ -37,6 +37,7 @@ from session_context.identity.models import (
 )
 from session_context.identity.resolution.confirmation import (
     apply_clip_match_confirmation,
+    check_selected_match_groups,
     prepare_clip_match_confirmation,
 )
 from session_context.identity.resolution.editing import remove_member
@@ -194,6 +195,16 @@ class ClipReasoningTest(unittest.TestCase):
             cache=self.cache,
         )
 
+    def check_selection(self, proposals, *groups):
+        return check_selected_match_groups(
+            proposals,
+            groups,
+            context=self.context,
+            population=self.population,
+            ontology_source=self.source,
+            cache=self.cache,
+        )
+
     def prepare(self, proposals, *groups):
         return prepare_clip_match_confirmation(
             proposals,
@@ -267,6 +278,16 @@ class ClipReasoningTest(unittest.TestCase):
         self.assertEqual(
             {self.a, self.b, self.c},
             self.member_iris(proposals.groups[0]),
+        )
+
+    def test_proposals_carry_the_confirmed_groups(self):
+        tracked = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", tracked)
+
+        proposals = self.propose()
+
+        self.assertEqual(
+            (frozenset((self.a, self.b)),), proposals.confirmed_groups,
         )
 
     def test_different_objects_decision_blocks_the_merge(self):
@@ -389,6 +410,69 @@ class ClipReasoningTest(unittest.TestCase):
             any(self.context.identities.triples((None, OWL.sameAs, None)))
         )
 
+    # --- regulile de identitate, înainte de HermiT ----------------------
+
+    def assert_refused_before_hermit(self, message, proposals, group):
+        """„Verifică” și „Confirmă” refuză la fel, fără să pornească HermiT."""
+        before = self.stored_quads()
+        operations = (
+            ("verifică", self.check_selection),
+            ("confirmă", self.prepare),
+        )
+        for label, operation in operations:
+            with self.subTest(operation=label):
+                with self.assertRaisesRegex(ValueError, message):
+                    operation(proposals, group)
+                self.cache.verify.assert_not_called()
+                self.assertEqual(before, self.stored_quads())
+
+    def test_recorded_separation_is_refused_before_hermit(self):
+        self.record_decision(self.a, self.c, "different_objects")
+        group = self.group_of(
+            self.link(self.a, self.b, 0.9),
+            self.link(self.b, self.c, 0.8),
+        )
+
+        self.assert_refused_before_hermit(
+            "contrazice o decizie", self.proposals_for(group), group,
+        )
+
+    def test_pending_separation_from_a_confirmed_group_is_refused(self):
+        # D este despărțit de A, dar grupat cu B, din același grup confirmat.
+        tracked = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", tracked)
+        group = self.group_of(self.link(self.b, self.d, 0.9))
+        proposals = replace(
+            self.proposals_for(group), separations=((self.a, self.d),),
+        )
+
+        self.assert_refused_before_hermit(
+            "contrazice o decizie", proposals, group,
+        )
+
+    def test_uniting_two_confirmed_groups_is_refused_before_hermit(self):
+        first = TrackedObject(session_id=self.context.session_id)
+        second = TrackedObject(session_id=self.context.session_id)
+        self.record_decision(self.a, self.b, "same_object", first)
+        self.record_decision(self.c, self.d, "same_object", second)
+        group = self.group_of(self.link(self.b, self.c, 0.9))
+
+        self.assert_refused_before_hermit(
+            "Selecția ar uni", self.proposals_for(group), group,
+        )
+
+    def test_a_valid_selection_is_checked_without_changing_the_context(self):
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = replace(
+            self.proposals_for(group), separations=((self.a, self.c),),
+        )
+        before = self.stored_quads()
+
+        check = self.check_selection(proposals, group)
+
+        self.assertEqual("compatible", check.status)
+        self.assertEqual(before, self.stored_quads())
+
     # --- confirmare ----------------------------------------------------
 
     def test_confirmation_is_staged_first_and_applied_afterwards(self):
@@ -432,9 +516,15 @@ class ClipReasoningTest(unittest.TestCase):
                 justification="Verificat manual.",
             )
 
+    def make_selection_incompatible(self):
+        """HermiT acceptă baza și respinge grupurile selectate."""
+        self.cache.verify.side_effect = [
+            {"status": "consistent"},
+            {"status": "inconsistent"},
+        ]
+
     def test_incompatible_selection_stages_nothing(self):
-        self.record_decision(self.a, self.c, "different_objects")
-        self.cache = ReasoningCache()
+        self.make_selection_incompatible()
         group = self.group_of(
             self.link(self.a, self.b, 0.9),
             self.link(self.b, self.c, 0.8),
@@ -696,8 +786,7 @@ class ClipReasoningTest(unittest.TestCase):
             self.prepare(proposals, group)
 
     def test_incompatible_selection_writes_no_separation(self):
-        self.record_decision(self.a, self.c, "different_objects")
-        self.cache = ReasoningCache()
+        self.make_selection_incompatible()
         group = self.group_of(
             self.link(self.a, self.b, 0.9),
             self.link(self.b, self.c, 0.8),

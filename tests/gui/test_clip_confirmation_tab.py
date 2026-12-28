@@ -73,7 +73,7 @@ class ClipConfirmationTabTest(unittest.TestCase):
         check = SimpleNamespace(status="compatible")
 
         with patch(
-            "gui.ontology.window.verify_selected_match_groups",
+            "gui.ontology.window.check_selected_match_groups",
             return_value=check,
         ) as verify:
             self.window._verify_selected_clip_groups()
@@ -94,7 +94,7 @@ class ClipConfirmationTabTest(unittest.TestCase):
         check = SimpleNamespace(status="compatible")
 
         with patch(
-            "gui.ontology.window.verify_selected_match_groups",
+            "gui.ontology.window.check_selected_match_groups",
             return_value=check,
         ) as verify:
             self.window._verify_selected_clip_groups()
@@ -108,13 +108,25 @@ class ClipConfirmationTabTest(unittest.TestCase):
         check = SimpleNamespace(status="incompatible")
 
         with patch(
-            "gui.ontology.window.verify_selected_match_groups",
+            "gui.ontology.window.check_selected_match_groups",
             return_value=check,
         ):
             self.window._verify_selected_clip_groups()
             self.wait_until_idle()
 
         self.assertIn("Incompatibilă logic", self.window.status.get())
+
+    def test_a_refused_selection_shows_the_reason_and_keeps_the_list(self):
+        with patch(
+            "gui.ontology.window.check_selected_match_groups",
+            side_effect=ValueError("Regula refuză selecția."),
+        ):
+            self.window._verify_selected_clip_groups()
+            self.wait_until_idle()
+
+        self.assertIn("Regula refuză selecția.", self.window.status.get())
+        self.on_confirmation.assert_not_called()
+        self.assertEqual(self.window.clip_groups.get_children(), ("0",))
 
     def prepared_with(self, status="compatible", pairs=1, separations=0):
         return SimpleNamespace(
@@ -329,7 +341,7 @@ class ClipConfirmationTabTest(unittest.TestCase):
         self.root.update()
 
         with patch(
-            "gui.ontology.window.verify_selected_match_groups",
+            "gui.ontology.window.check_selected_match_groups",
         ) as verify:
             self.window._verify_selected_clip_groups()
 

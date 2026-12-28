@@ -38,6 +38,18 @@ class PreparedClipMatchConfirmation:
     pair_count: int = 0
     separation_count: int = 0
 
+@dataclass(frozen=True)
+class StagedDecisions:
+    """Deciziile pregătite pe o copie a contextului."""
+
+    additions: frozenset[Triple]
+    pair_iris: tuple[URIRef, ...]
+    separation_iris: tuple[URIRef, ...]
+
+
+# Autor și motiv pentru deciziile pregătite doar ca să fie verificate.
+CHECK_ONLY_TEXT = "Verificare fără înregistrare"
+
 
 def _stage_identity_pairs(
     staged: SessionContext,
@@ -161,41 +173,25 @@ def _apply_identity_additions(
     )
 
 
-def prepare_clip_match_confirmation(
+def _stage_selected_decisions(
     proposals: ClipMatchProposals,
-    selected_groups: Collection[MatchGroup],
-    *,
+    selected: tuple[MatchGroup, ...],
     context: SessionContext,
-    population: PopulationState,
-    ontology_source: OntologySource,
-    cache: ReasoningCache,
-    decided_by: str,
-    justification: str,
-) -> PreparedClipMatchConfirmation:
-    actor, text = decided_by.strip(), justification.strip()
-    if not actor or not text:
-        raise ValueError("Completează autorul și justificarea deciziei.")
+    actor: str,
+    text: str,
+) -> StagedDecisions:
+    """Aplică regulile de identitate pe o copie, fără să schimbe contextul.
 
-    selected = tuple(selected_groups)
+    Ridică ValueError dacă o decizie contrazice regulile.
+    """
     staged = snapshot_session_context(context)
-    check = verify_selected_match_groups(
-        proposals,
-        selected,
-        context=staged,
-        population=population,
-        ontology_source=ontology_source,
-        cache=cache,
-    )
-    if check.status != "compatible":
-        return PreparedClipMatchConfirmation(proposals.snapshot, check)
 
-    links = {
-        (link.candidate.left.occurrence_iri, link.candidate.right.occurrence_iri): link
-        for group in selected
-        for link in group.links
-    }
-
-
+    links = {}
+    for group in selected:
+        for link in group.links:
+            left = link.candidate.left.occurrence_iri
+            right = link.candidate.right.occurrence_iri
+            links[left, right] = link
 
     def justification_for(left: URIRef, right: URIRef) -> str:
         link = links[left, right]
@@ -213,13 +209,76 @@ def prepare_clip_match_confirmation(
     pair_additions, pair_iris = _stage_identity_pairs(
         staged, tuple(links), actor, justification_for,
     )
+    return StagedDecisions(
+        additions=separation_additions | pair_additions,
+        pair_iris=pair_iris,
+        separation_iris=separation_iris,
+    )
+
+
+def check_selected_match_groups(
+    proposals: ClipMatchProposals,
+    selected_groups: Collection[MatchGroup],
+    *,
+    context: SessionContext,
+    population: PopulationState,
+    ontology_source: OntologySource,
+    cache: ReasoningCache,
+) -> IdentityGraphCheck:
+    """Verifică selecția ca la confirmare, fără să pregătească înregistrarea."""
+    selected = tuple(selected_groups)
+    _stage_selected_decisions(
+        proposals, selected, context, CHECK_ONLY_TEXT, CHECK_ONLY_TEXT,
+    )
+    return verify_selected_match_groups(
+        proposals,
+        selected,
+        context=context,
+        population=population,
+        ontology_source=ontology_source,
+        cache=cache,
+    )
+
+
+def prepare_clip_match_confirmation(
+    proposals: ClipMatchProposals,
+    selected_groups: Collection[MatchGroup],
+    *,
+    context: SessionContext,
+    population: PopulationState,
+    ontology_source: OntologySource,
+    cache: ReasoningCache,
+    decided_by: str,
+    justification: str,
+) -> PreparedClipMatchConfirmation:
+    actor, text = decided_by.strip(), justification.strip()
+    if not actor or not text:
+        raise ValueError("Completează autorul și justificarea deciziei.")
+
+    selected = tuple(selected_groups)
+
+    # Regulile sunt citiri din graf, deci se verifică înaintea lui HermiT.
+    decisions = _stage_selected_decisions(
+        proposals, selected, context, actor, text,
+    )
+    check = verify_selected_match_groups(
+        proposals,
+        selected,
+        context=context,
+        population=population,
+        ontology_source=ontology_source,
+        cache=cache,
+    )
+    if check.status != "compatible":
+        return PreparedClipMatchConfirmation(proposals.snapshot, check)
+
     return PreparedClipMatchConfirmation(
         proposals.snapshot,
         check,
-        separation_additions | pair_additions,
-        separation_iris + pair_iris,
-        pair_count=len(pair_iris),
-        separation_count=len(separation_iris),
+        decisions.additions,
+        decisions.separation_iris + decisions.pair_iris,
+        pair_count=len(decisions.pair_iris),
+        separation_count=len(decisions.separation_iris),
     )
 
 
