@@ -22,11 +22,15 @@ from session_context.graph import (
 )
 from session_context.identity.models import (
     IdentityDecision,
+    IdentityRetraction,
     TrackedObject,
 )
 from session_context.identity.graph import (
+    SAME_FRAME_MESSAGE,
+    active_identity_graph,
     object_for_occurrence,
     record_identity_decision,
+    retract_decision,
 )
 
 import tempfile
@@ -156,6 +160,44 @@ class SessionIdentityTest(unittest.TestCase):
             self.original_observations,
             set(self.context.observations),
         )
+
+    def retraction(self, decision_id, **changes):
+        values = {
+            "session_id": self.context.session_id,
+            "decision_id": decision_id,
+            "decided_by": "test_user",
+            "justification": "Retragere manuală de test.",
+        }
+        values.update(changes)
+        return IdentityRetraction.model_validate(values)
+
+    def retract(self, decision):
+        return retract_decision(
+            self.context, self.retraction(decision.decision_id)
+        )
+
+    def associated(self):
+        members = set()
+        for occurrence in (self.a, self.b, self.c):
+            if object_for_occurrence(self.context, occurrence) is not None:
+                members.add(occurrence)
+        return members
+
+    def nodes_of_type(self, kind):
+        return set(self.context.identities.subjects(RDF.type, kind))
+
+    def add_occurrence_beside(self, occurrence):
+        """Adaugă o apariție nouă în cadrul apariției date."""
+        graph = self.context.observations
+        image = graph.value(
+            predicate=CTX.entities, object=occurrence, any=False
+        )
+        added = URIRef(f"{occurrence}/same-frame")
+        graph.add((image, CTX.entities, added))
+        graph.add((added, RDF.type, CTX.EntityObservation))
+
+        self.original_observations = set(graph)
+        return added
 
     def test_confirmation_preserves_observed_states(self):
         self.confirm(self.a, self.b)
@@ -302,6 +344,170 @@ class SessionIdentityTest(unittest.TestCase):
                     )
                 )
 
+    # --- retragerea deciziilor -----------------------------------------
+
+    def test_retraction_removes_only_unsupported_associations(self):
+        first = self.confirm(self.a, self.c)
+        self.confirm(self.c, self.b)
+        target = object_for_occurrence(self.context, self.c)
+        before = set(self.context.identities)
+
+        retraction_iri = self.retract(first)
+
+        after = set(self.context.identities)
+        self.assertEqual(
+            {(self.a, CTX.associatedObject, target)}, before - after
+        )
+        for subject, _, _ in after - before:
+            self.assertEqual(retraction_iri, subject)
+
+        self.assertEqual({self.b, self.c}, self.associated())
+        self.assertEqual(
+            self.original_observations, set(self.context.observations)
+        )
+
+    def test_object_without_active_decisions_can_be_reused(self):
+        decision = self.confirm(self.a, self.b)
+        target = object_for_occurrence(self.context, self.a)
+
+        self.retract(decision)
+
+        self.assertEqual(set(), self.associated())
+        self.assertEqual({target}, self.nodes_of_type(CTX.TrackedObject))
+
+        record_identity_decision(
+            self.context,
+            self.decision(
+                self.a,
+                self.c,
+                "same_object",
+                object_id=self.tracked.object_id,
+            ),
+        )
+
+        self.assertEqual({self.a, self.c}, self.associated())
+        self.assertEqual(
+            target, object_for_occurrence(self.context, self.a)
+        )
+
+    def test_retracted_separation_no_longer_blocks_association(self):
+        separation = self.decision(self.a, self.c, "different_objects")
+        record_identity_decision(self.context, separation)
+        association = self.decision(
+            self.a,
+            self.c,
+            "same_object",
+            object_id=self.tracked.object_id,
+        )
+        self.assert_rejected(association, new_object=self.tracked)
+
+        self.retract(separation)
+        record_identity_decision(
+            self.context, association, new_object=self.tracked
+        )
+
+        self.assertEqual({self.a, self.c}, self.associated())
+        self.assertEqual(
+            2, len(self.nodes_of_type(CTX.IdentityDecision))
+        )
+
+    def test_retracted_decision_cannot_be_recorded_again(self):
+        decision = self.confirm(self.a, self.b)
+        self.retract(decision)
+
+        self.assert_rejected(decision, new_object=self.tracked)
+        self.assertEqual(set(), self.associated())
+
+        # O decizie nouă pe aceeași pereche rămâne posibilă.
+        self.confirm(self.a, self.b)
+        self.assertEqual({self.a, self.b}, self.associated())
+
+    def test_invalid_retractions_change_nothing(self):
+        retracted = self.confirm(self.a, self.b)
+        active = self.confirm(self.b, self.c)
+        self.retract(retracted)
+
+        cases = (
+            (
+                "altei sesiuni",
+                self.retraction(
+                    active.decision_id, session_id="another-session"
+                ),
+            ),
+            ("nu există", self.retraction("f" * 32)),
+            ("deja retrasă", self.retraction(retracted.decision_id)),
+        )
+        before = set(self.context.identities)
+
+        for message, retraction in cases:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    retract_decision(self.context, retraction)
+                self.assertEqual(before, set(self.context.identities))
+
+    def test_retraction_requires_decision_id_and_justification(self):
+        valid_id = "a" * 32
+        self.assertEqual(valid_id, self.retraction(valid_id).decision_id)
+
+        with self.assertRaises(ValueError):
+            self.retraction("invalid")
+        with self.assertRaises(ValueError):
+            self.retraction(valid_id, justification="   ")
+
+    def test_active_graph_keeps_the_text_when_nothing_is_retracted(self):
+        self.confirm(self.a, self.b)
+        record_identity_decision(
+            self.context,
+            self.decision(self.b, self.c, "different_objects"),
+        )
+
+        self.assertEqual(
+            self.context.identities.serialize(format="turtle"),
+            active_identity_graph(self.context).serialize(format="turtle"),
+        )
+
+    # --- un singur membru per cadru ------------------------------------
+
+    def test_object_cannot_have_two_occurrences_from_one_frame(self):
+        beside_a = self.add_occurrence_beside(self.a)
+
+        direct = self.decision(
+            self.a,
+            beside_a,
+            "same_object",
+            object_id=self.tracked.object_id,
+        )
+        with self.assertRaisesRegex(ValueError, SAME_FRAME_MESSAGE):
+            record_identity_decision(
+                self.context, direct, new_object=self.tracked
+            )
+        self.assertEqual(set(), set(self.context.identities))
+
+        self.confirm(self.a, self.b)
+        before = set(self.context.identities)
+
+        indirect = self.decision(
+            self.b,
+            beside_a,
+            "same_object",
+            object_id=self.tracked.object_id,
+        )
+        with self.assertRaisesRegex(ValueError, SAME_FRAME_MESSAGE):
+            record_identity_decision(self.context, indirect)
+        self.assertEqual(before, set(self.context.identities))
+
+    def test_occurrences_from_one_frame_can_be_declared_different(self):
+        beside_a = self.add_occurrence_beside(self.a)
+
+        decision_iri = record_identity_decision(
+            self.context,
+            self.decision(self.a, beside_a, "different_objects"),
+        )
+
+        self.assertIn(
+            decision_iri, self.nodes_of_type(CTX.IdentityDecision)
+        )
+
     def test_invalid_references_and_sessions_are_rejected(self):
         base = self.decision(
             self.a, self.b, "unresolved"
@@ -434,24 +640,108 @@ class SessionIdentityTest(unittest.TestCase):
             set(self.context.identities), set(restored.identities)
         )
 
-    def test_context_file_rejects_invalid_association(self):
-        self.confirm(self.a, self.b)
-
+    def assert_file_rejected_with(self, added):
+        """Contextul se salvează, dar fișierul cu triple în plus e respins."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "context.trig"
             save_session_context(self.context, path)
             dataset = Dataset().parse(
                 data=path.read_text(encoding="utf-8"), format="trig"
             )
-            dataset.graph(self.context.identities_iri).add((
-                self.a, CTX.associatedObject, URIRef("urn:test:unknown")
-            ))
+            identities = dataset.graph(self.context.identities_iri)
+            for triple in added:
+                identities.add(triple)
             path.write_text(
                 dataset.serialize(format="trig"), encoding="utf-8"
             )
 
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "date incompatibile"):
                 load_session_context(path)
+
+    def copied_retraction(self, retraction_iri, decision_iri):
+        """Tripletele unei alte retrageri, care indică decizia dată."""
+        identifier = "f" * 32
+        node = URIRef(
+            f"{self.context.identities_iri}/retractions/{identifier}"
+        )
+        changed = {
+            CTX.retractionId: Literal(identifier),
+            CTX.retractedDecision: decision_iri,
+        }
+
+        triples = []
+        for predicate, value in self.context.identities.predicate_objects(
+            retraction_iri
+        ):
+            triples.append((node, predicate, changed.get(predicate, value)))
+        return triples
+
+    def test_context_file_rejects_invalid_association(self):
+        self.confirm(self.a, self.b)
+
+        self.assert_file_rejected_with([
+            (self.a, CTX.associatedObject, URIRef("urn:test:unknown")),
+        ])
+
+    def test_context_file_preserves_retractions(self):
+        # Un obiect rămas fără decizii active.
+        other = TrackedObject(session_id=self.context.session_id)
+        abandoned = self.decision(
+            self.b, self.c, "same_object", object_id=other.object_id
+        )
+        record_identity_decision(self.context, abandoned, new_object=other)
+        self.retract(abandoned)
+
+        # O separare retrasă, contrazisă de o decizie activă.
+        separation = self.decision(self.a, self.c, "different_objects")
+        record_identity_decision(self.context, separation)
+        self.retract(separation)
+        self.confirm(self.a, self.c)
+
+        self.assertEqual(
+            2, len(self.nodes_of_type(CTX.IdentityRetraction))
+        )
+        self.assertEqual(2, len(self.nodes_of_type(CTX.TrackedObject)))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "context.trig"
+            save_session_context(self.context, path)
+            restored = load_session_context(path)
+
+        self.assertEqual(
+            set(self.context.identities), set(restored.identities)
+        )
+        self.assertIsNotNone(object_for_occurrence(restored, self.a))
+        self.assertEqual(
+            object_for_occurrence(restored, self.a),
+            object_for_occurrence(restored, self.c),
+        )
+        self.assertIsNone(object_for_occurrence(restored, self.b))
+
+    def test_context_file_rejects_invalid_retractions(self):
+        retraction_iri = self.retract(self.confirm(self.a, self.b))
+        retracted_iri = self.context.identities.value(
+            retraction_iri, CTX.retractedDecision, any=False
+        )
+
+        cases = (
+            ("decizie inexistentă", URIRef("urn:test:unknown")),
+            ("a doua retragere", retracted_iri),
+        )
+        for label, decision_iri in cases:
+            with self.subTest(label=label):
+                self.assert_file_rejected_with(
+                    self.copied_retraction(retraction_iri, decision_iri)
+                )
+
+    def test_context_file_rejects_association_kept_after_retraction(self):
+        decision = self.confirm(self.a, self.b)
+        target = object_for_occurrence(self.context, self.a)
+        self.retract(decision)
+
+        self.assert_file_rejected_with([
+            (self.a, CTX.associatedObject, target),
+        ])
 
     def test_context_failed_replacement_preserves_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:

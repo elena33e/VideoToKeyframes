@@ -18,6 +18,23 @@ class MatchGroup:
     members: tuple[MatchOccurrence, ...]
     links: tuple[CandidateScore, ...]
 
+def qualification_failure(
+    item: CandidateScore,
+    *,
+    minimum_score: float,
+    minimum_coverage: float,
+) -> str | None:
+    """Motivul pentru care o comparație nu poate lega două apariții.
+
+    None înseamnă că perechea se califică pentru grupare.
+    """
+    if item.score is None:
+        return "no_information"
+    if item.score < minimum_score:
+        return "below_score"
+    if item.coverage < minimum_coverage:
+        return "below_coverage"
+    return None
 
 def build_match_groups(
     scores: Iterable[CandidateScore],
@@ -46,11 +63,12 @@ def build_match_groups(
     link_by_pair: dict[frozenset[URIRef], CandidateScore] = {}
 
     for item in scores:
-        if item.score is None:
-            continue
-        if item.score < minimum_score:
-            continue
-        if item.coverage < minimum_coverage:
+        failure = qualification_failure(
+            item,
+            minimum_score=minimum_score,
+            minimum_coverage=minimum_coverage,
+        )
+        if failure is not None:
             continue
 
         qualified.append(item)

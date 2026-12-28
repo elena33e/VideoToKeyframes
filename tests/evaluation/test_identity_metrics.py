@@ -1,6 +1,7 @@
 """Alinierea aparițiilor cu foaia și scorurile pe perechi."""
 
 import unittest
+from itertools import permutations, product
 from types import SimpleNamespace
 
 from rdflib import URIRef
@@ -83,6 +84,71 @@ class IdentityMetricsTest(unittest.TestCase):
 
         self.assertEqual(len(aligned), 1)
         self.assertTrue(aligned[0].ambiguous)
+
+    def test_unambiguous_scores_do_not_depend_on_annotation_order(self):
+        gold = metric_fixtures.gold
+        entity = metric_fixtures.entity
+        predicted = same_group(groups_of(
+            ("ou_f1", "ou_f2"),
+            ("mana1_f1", "mana1_f2"),
+            ("mana2_f1", "mana2_f2"),
+        ))
+
+        def golds(frame_id):
+            return (
+                gold("mana_a", "Mana", frame_id=frame_id),
+                gold("mana_b", "Mana", frame_id=frame_id),
+                gold("ou", "Ou", frame_id=frame_id),
+            )
+
+        def entities(frame_id):
+            return (
+                entity("mana1_" + frame_id, ["Mana"], frame_id=frame_id),
+                entity("mana2_" + frame_id, ["Mana"], frame_id=frame_id),
+                entity("ou_" + frame_id, ["Ou"], frame_id=frame_id),
+            )
+
+        outcomes = set()
+        for gold_f1, gold_f2, entities_f1, entities_f2 in product(
+            permutations(golds("f1")),
+            permutations(golds("f2")),
+            permutations(entities("f1")),
+            permutations(entities("f2")),
+        ):
+            frames = (
+                evaluate_frame("f1", gold_f1, entities_f1, same_class),
+                evaluate_frame("f2", gold_f2, entities_f2, same_class),
+            )
+            aligned = align_appearances(frames, same_class)
+            clear = unambiguous(aligned)
+            scores = pair_scores(clear, predicted).scores
+
+            clear_labels = []
+            ambiguous_labels = []
+            for item in aligned:
+                if item.ambiguous:
+                    ambiguous_labels.append(item.label)
+                else:
+                    clear_labels.append(item.label)
+
+            outcomes.add((
+                scores.true_positives,
+                scores.false_positives,
+                scores.false_negatives,
+                tuple(sorted(clear_labels)),
+                tuple(sorted(ambiguous_labels)),
+            ))
+
+        # Același rezultat în toate cele 1296 de ordini: oul e singura
+        # apariție neambiguă, iar cele patru mâini rămân ambigue.
+        self.assertEqual(
+            {(
+                1, 0, 0,
+                ("ou_f1", "ou_f2"),
+                ("mana1_f1", "mana1_f2", "mana2_f1", "mana2_f2"),
+            )},
+            outcomes,
+        )
 
     def test_pairs_count_only_across_frames(self):
         a = appearance("a", "f1", "ou1")

@@ -15,6 +15,8 @@ from interpretation.config import OBSERVATION_NAMESPACE
 
 from .models import (
     IdentityDecision,
+    IdentityOutcome,
+    IdentityRetraction,
     TrackedObject,
 )
 from ..models import SessionContext
@@ -22,6 +24,7 @@ from ..models import SessionContext
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
 Triple = tuple[URIRef, URIRef, Node]
+SAME_FRAME_MESSAGE = "Aparițiile din același cadru nu pot fi același obiect."
 
 
 def _node(
@@ -37,7 +40,8 @@ def _node(
 def _require_occurrence(
     context: SessionContext,
     occurrence: URIRef,
-) -> None:
+) -> URIRef:
+    """Verifică apariția și întoarce cadrul ei."""
     graph = context.observations
 
     if (occurrence, RDF.type, CTX.EntityObservation) not in graph:
@@ -57,6 +61,21 @@ def _require_occurrence(
         raise ValueError(
             "Apariția trebuie să aparțină unui singur cadru al sesiunii."
         )
+
+    return next(iter(frames))
+
+
+def _check_distinct_frames(
+    context: SessionContext,
+    members: set[URIRef],
+) -> None:
+    """Refuză două apariții din același cadru pentru un obiect."""
+    frames = set()
+    for member in members:
+        frame = _require_occurrence(context, member)
+        if frame in frames:
+            raise ValueError(SAME_FRAME_MESSAGE)
+        frames.add(frame)
 
 
 def _check_subject(
@@ -116,6 +135,189 @@ def object_for_occurrence(
 
     return _assigned_object(context, occurrence)
 
+def tracked_object_id(
+    context: SessionContext,
+    tracked_iri: URIRef,
+) -> str:
+    """Identificatorul unui obiect urmărit."""
+    identifier = context.identities.value(
+        tracked_iri, CTX.objectId, any=False
+    )
+    if not isinstance(identifier, Literal):
+        raise ValueError("Identificator de obiect invalid.")
+
+    return str(identifier)
+
+
+def _record_triples(
+    node: URIRef,
+    properties: dict[URIRef, Node],
+) -> set[Triple]:
+    """Tripletele unui nod, câte una pentru fiecare proprietate."""
+    triples: set[Triple] = set()
+    for predicate, value in properties.items():
+        triples.add((node, predicate, value))
+
+    return triples
+
+
+def _object_triples(
+    context: SessionContext,
+    tracked: TrackedObject,
+) -> set[Triple]:
+    """Tripletele nodului unui obiect urmărit."""
+    node = _node(context, "objects", tracked.object_id)
+
+    properties: dict[URIRef, Node] = {
+        RDF.type: CTX.TrackedObject,
+        CTX.sessionId: Literal(tracked.session_id),
+        CTX.objectId: Literal(tracked.object_id),
+        DCTERMS.created: Literal(
+            tracked.created_at,
+            datatype=XSD.dateTime,
+        ),
+    }
+
+    return _record_triples(node, properties)
+
+
+def _decision_triples(
+    context: SessionContext,
+    decision: IdentityDecision,
+    assigned_object: URIRef | None,
+) -> set[Triple]:
+    """Tripletele nodului deciziei."""
+    node = _node(context, "decisions", decision.decision_id)
+
+    properties: dict[URIRef, Node] = {
+        RDF.type: CTX.IdentityDecision,
+        CTX.sessionId: Literal(decision.session_id),
+        CTX.decisionId: Literal(decision.decision_id),
+        CTX.leftOccurrence: URIRef(decision.left_occurrence_iri),
+        CTX.rightOccurrence: URIRef(decision.right_occurrence_iri),
+        CTX.identityOutcome: Literal(decision.outcome),
+        CTX.decidedBy: Literal(decision.decided_by),
+        CTX.justification: Literal(decision.justification),
+        DCTERMS.created: Literal(
+            decision.created_at,
+            datatype=XSD.dateTime,
+        ),
+    }
+
+    if assigned_object is not None:
+        properties[CTX.assignedObject] = assigned_object
+
+    return _record_triples(node, properties)
+
+
+def _retraction_triples(
+    context: SessionContext,
+    retraction: IdentityRetraction,
+) -> set[Triple]:
+    """Tripletele nodului unei retrageri."""
+    node = _node(context, "retractions", retraction.retraction_id)
+    decision_iri = _node(context, "decisions", retraction.decision_id)
+
+    properties: dict[URIRef, Node] = {
+        RDF.type: CTX.IdentityRetraction,
+        CTX.sessionId: Literal(retraction.session_id),
+        CTX.retractionId: Literal(retraction.retraction_id),
+        CTX.retractedDecision: decision_iri,
+        CTX.decidedBy: Literal(retraction.decided_by),
+        CTX.justification: Literal(retraction.justification),
+        DCTERMS.created: Literal(
+            retraction.created_at,
+            datatype=XSD.dateTime,
+        ),
+    }
+
+    return _record_triples(node, properties)
+
+
+def _is_retracted(
+    context: SessionContext,
+    decision_iri: URIRef,
+) -> bool:
+    """Adevărat dacă o retragere indică decizia dată."""
+    retraction = context.identities.value(
+        predicate=CTX.retractedDecision,
+        object=decision_iri,
+    )
+    return retraction is not None
+
+
+def active_decisions(
+    context: SessionContext,
+    outcome: IdentityOutcome,
+) -> list[URIRef]:
+    """Deciziile cu rezultatul dat care nu au fost retrase."""
+    graph = context.identities
+
+    active = []
+    for decision_iri in graph.subjects(
+        CTX.identityOutcome, Literal(outcome)
+    ):
+        if not _is_retracted(context, decision_iri):
+            active.append(decision_iri)
+
+    return active
+
+def active_identity_graph(context: SessionContext) -> Graph:
+    """Copia grafului de identitate, fără decizii retrase și retrageri."""
+    source = context.identities
+
+    excluded = set()
+    for retraction_iri, decision_iri in source.subject_objects(
+        CTX.retractedDecision
+    ):
+        excluded.add(retraction_iri)
+        excluded.add(decision_iri)
+
+    active = Graph()
+    for prefix, namespace in source.namespaces():
+        active.bind(prefix, namespace)
+
+    for triple in source:
+        if triple[0] not in excluded:
+            active.add(triple)
+
+    return active
+
+
+def decision_occurrences(
+    context: SessionContext,
+    decision_iri: URIRef,
+) -> tuple[URIRef, URIRef]:
+    """Cele două apariții numite de o decizie."""
+    graph = context.identities
+    left = graph.value(decision_iri, CTX.leftOccurrence, any=False)
+    right = graph.value(decision_iri, CTX.rightOccurrence, any=False)
+
+    if not isinstance(left, URIRef) or not isinstance(right, URIRef):
+        raise ValueError(
+            "Decizia de identitate conține apariții invalide."
+        )
+
+    return left, right
+
+
+def _supported_associations(
+    context: SessionContext,
+    decisions: list[URIRef],
+) -> set[Triple]:
+    """Asocierile care rezultă din deciziile same_object date."""
+    graph = context.identities
+
+    associations: set[Triple] = set()
+    for decision_iri in decisions:
+        target = graph.value(decision_iri, CTX.assignedObject, any=False)
+        left, right = decision_occurrences(context, decision_iri)
+
+        associations.add((left, CTX.associatedObject, target))
+        associations.add((right, CTX.associatedObject, target))
+
+    return associations
+
 
 def record_identity_decision(
     context: SessionContext,
@@ -148,22 +350,13 @@ def record_identity_decision(
         context, "decisions", decision.decision_id
     )
 
-    properties: dict[URIRef, Node] = {
-        RDF.type: CTX.IdentityDecision,
-        CTX.sessionId: Literal(decision.session_id),
-        CTX.decisionId: Literal(decision.decision_id),
-        CTX.leftOccurrence: left,
-        CTX.rightOccurrence: right,
-        CTX.identityOutcome: Literal(decision.outcome),
-        CTX.decidedBy: Literal(decision.decided_by),
-        CTX.justification: Literal(decision.justification),
-        DCTERMS.created: Literal(
-            decision.created_at,
-            datatype=XSD.dateTime,
-        ),
-    }
+    if _is_retracted(context, decision_iri):
+        raise ValueError(
+            "Decizia a fost retrasă și nu mai poate fi înregistrată."
+        )
 
     pending: set[Triple] = set()
+    target: URIRef | None = None
 
     left_object = _assigned_object(context, left)
     right_object = _assigned_object(context, right)
@@ -179,20 +372,7 @@ def record_identity_decision(
         )
 
         if new_object is not None:
-            object_properties: dict[URIRef, Node] = {
-                RDF.type: CTX.TrackedObject,
-                CTX.sessionId: Literal(new_object.session_id),
-                CTX.objectId: Literal(new_object.object_id),
-                DCTERMS.created: Literal(
-                    new_object.created_at,
-                    datatype=XSD.dateTime,
-                ),
-            }
-
-            object_triples = {
-                (target, predicate, value)
-                for predicate, value in object_properties.items()
-            }
+            object_triples = _object_triples(context, new_object)
 
             _check_subject(
                 graph, target, object_triples
@@ -228,21 +408,15 @@ def record_identity_decision(
             graph.subjects(CTX.associatedObject, target)
         ) | {left, right}
 
-        for rejected in graph.subjects(
-            CTX.identityOutcome,
-            Literal("different_objects"),
-        ):
-            pair = {
-                graph.value(rejected, CTX.leftOccurrence),
-                graph.value(rejected, CTX.rightOccurrence),
-            }
+        _check_distinct_frames(context, members)
+
+        for rejected in active_decisions(context, "different_objects"):
+            pair = set(decision_occurrences(context, rejected))
 
             if pair <= members:
                 raise ValueError(
                     "Asocierea contrazice o decizie de obiecte diferite."
                 )
-
-        properties[CTX.assignedObject] = target
 
         pending.update({
             (left, CTX.associatedObject, target),
@@ -258,10 +432,7 @@ def record_identity_decision(
             "Aparițiile sunt deja asociate aceluiași obiect."
         )
 
-    decision_triples = {
-        (decision_iri, predicate, value)
-        for predicate, value in properties.items()
-    }
+    decision_triples = _decision_triples(context, decision, target)
 
     _check_subject(
         graph, decision_iri, decision_triples
@@ -273,3 +444,62 @@ def record_identity_decision(
         graph.add(triple)
 
     return decision_iri
+
+
+
+def retract_decision(
+    context: SessionContext,
+    retraction: IdentityRetraction,
+) -> URIRef:
+    """Retrage o decizie, fără să o șteargă din graf."""
+    if retraction.session_id != context.session_id:
+        raise ValueError(
+            "Retragerea aparține altei sesiuni."
+        )
+
+    graph = context.identities
+    decision_iri = _node(
+        context, "decisions", retraction.decision_id
+    )
+
+    if (decision_iri, RDF.type, CTX.IdentityDecision) not in graph:
+        raise ValueError(
+            "Decizia nu există în această sesiune."
+        )
+
+    if _is_retracted(context, decision_iri):
+        raise ValueError(
+            "Decizia a fost deja retrasă."
+        )
+
+    retraction_iri = _node(
+        context, "retractions", retraction.retraction_id
+    )
+    retraction_triples = _retraction_triples(context, retraction)
+
+    _check_subject(
+        graph, retraction_iri, retraction_triples
+    )
+
+    remaining = []
+    for active in active_decisions(context, "same_object"):
+        if active != decision_iri:
+            remaining.append(active)
+
+    supported = _supported_associations(context, remaining)
+
+    unsupported = []
+    for association in graph.triples(
+        (None, CTX.associatedObject, None)
+    ):
+        if association not in supported:
+            unsupported.append(association)
+
+    # Modificăm graful după verificarea tuturor condițiilor.
+    for triple in retraction_triples:
+        graph.add(triple)
+
+    for association in unsupported:
+        graph.remove(association)
+
+    return retraction_iri

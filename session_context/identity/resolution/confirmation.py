@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
-from rdflib import Literal, URIRef
+from rdflib import URIRef
 
 from ontology.reader import OntologySource
 from ontology_population.state import PopulationState
@@ -11,7 +11,14 @@ from reasoning.identity import IdentityGraphCheck
 from session_context.graph import snapshot_session_context
 from session_context.models import SessionContext
 
-from ..graph import CTX, Triple, object_for_occurrence, record_identity_decision
+from ..graph import (
+    Triple,
+    active_decisions,
+    decision_occurrences,
+    object_for_occurrence,
+    record_identity_decision,
+    tracked_object_id,
+)
 from ..clip_matching.grouping import MatchGroup
 from ..models import IdentityDecision, TrackedObject
 from .reasoning import (
@@ -60,10 +67,7 @@ def _stage_identity_pairs(
 
         if tracked_iris:
             tracked_iri = next(iter(tracked_iris))
-            identifier = graph.value(tracked_iri, CTX.objectId, any=False)
-            if not isinstance(identifier, Literal):
-                raise ValueError("Identificator de obiect invalid.")
-            object_id = str(identifier)
+            object_id = tracked_object_id(staged, tracked_iri)
         else:
             tracked = TrackedObject(session_id=staged.session_id)
             object_id = tracked.object_id
@@ -93,15 +97,11 @@ def _stage_identity_pairs(
     return frozenset(set(graph) - before), tuple(decision_iris)
 
 def _recorded_separations(context: SessionContext) -> set[frozenset[URIRef]]:
-    """Perechile deja respinse, indiferent de sensul în care au fost scrise."""
-    graph = context.identities
+    """Perechile respinse prin decizii active, în orice sens au fost scrise."""
     recorded = set()
-    for decision in graph.subjects(
-        CTX.identityOutcome, Literal("different_objects")
-    ):
-        left = graph.value(decision, CTX.leftOccurrence, any=False)
-        right = graph.value(decision, CTX.rightOccurrence, any=False)
-        recorded.add(frozenset((left, right)))
+    for decision_iri in active_decisions(context, "different_objects"):
+        pair = frozenset(decision_occurrences(context, decision_iri))
+        recorded.add(pair)
     return recorded
 
 

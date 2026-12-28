@@ -11,6 +11,7 @@ from .identity_metrics import (
     GroupEvaluation,
     PairEvaluation,
 )
+from .matcher_diagnosis import STAGES, PairDiagnosis, stage_counts
 from .population_load import PredictedEntity
 from .population_metrics import HierarchicalScores, PopulationEvaluation, Scores
 
@@ -238,6 +239,66 @@ def identity_section(
         "settings": settings,
         "results": results,
         "groups": groups,
+    }
+
+def _class_pair_label(left: AlignedAppearance, right: AlignedAppearance) -> str:
+    left_name = "+".join(sorted(_class_names(left.classes)))
+    right_name = "+".join(sorted(_class_names(right.classes)))
+    names = sorted((left_name, right_name))
+    return names[0] + " | " + names[1]
+
+
+def _diagnosis_order(entry: dict) -> tuple:
+    return (
+        STAGES.index(entry["stage"]),
+        entry["classes"],
+        entry["left"]["frame"],
+        entry["left"]["label"],
+        entry["right"]["frame"],
+        entry["right"]["label"],
+    )
+
+
+def diagnosis_section(
+    diagnoses: tuple[PairDiagnosis, ...],
+    excluded_pairs: int,
+) -> dict:
+    by_class_pair = {}
+    pairs = []
+
+    for diagnosis in diagnoses:
+        label = _class_pair_label(diagnosis.left, diagnosis.right)
+        if label not in by_class_pair:
+            counts = {}
+            for stage in STAGES:
+                counts[stage] = 0
+            by_class_pair[label] = counts
+        by_class_pair[label][diagnosis.stage] = (
+            by_class_pair[label][diagnosis.stage] + 1
+        )
+        pairs.append({
+            "stage": diagnosis.stage,
+            "detail": diagnosis.detail,
+            "score": diagnosis.score,
+            "coverage": diagnosis.coverage,
+            "classes": label,
+            "left": _appearance_dict(diagnosis.left),
+            "right": _appearance_dict(diagnosis.right),
+        })
+    pairs.sort(key=_diagnosis_order)
+
+    return {
+        "note": (
+            "Perechi pozitive între aparițiile aliniate neambigue (cadre "
+            "diferite, același object_id). Fiecare pereche primește prima "
+            "etapă a fluxului la care nu mai înaintează. Perechile cu o "
+            "apariție ambiguă sunt doar numărate."
+        ),
+        "pairs_total": len(diagnoses),
+        "excluded_pairs": excluded_pairs,
+        "stages": stage_counts(diagnoses),
+        "by_class_pair": by_class_pair,
+        "pairs": pairs,
     }
 
 
