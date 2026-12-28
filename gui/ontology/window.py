@@ -53,7 +53,7 @@ from session_context.identity.resolution.reasoning import (
     ClipMatchProposals,
     propose_clip_match_groups,
 )
-from session_context.graph import snapshot_session_context
+from session_context.graph import occurrence_frames, snapshot_session_context
 from session_context.identity.graph import object_for_occurrence
 from session_context.identity.clip_matching.matcher import MatchOccurrence
 from session_context.identity.clip_matching.grouping import MatchGroup
@@ -79,6 +79,8 @@ from gui.ontology.clip_match_result import (
     occurrence_label,
     ordered_members,
     ungrouped_text,
+    cancel_separation_text,
+    separated_group_text,
 )
 from rdflib import URIRef
 from gui.ontology.group_choice import ask_target_group
@@ -98,6 +100,8 @@ from session_context.identity.resolution.editing import (
 from session_context.identity.resolution.retraction import (
     PreparedOccurrenceRetraction,
     prepare_occurrence_retraction,
+    occurrence_separations,
+    prepare_separation_retraction
 )
 
 CLIP_MINIMUM_SCORE = 0.70
@@ -1232,6 +1236,41 @@ class OntologyWindow(ttk.Frame):
         self._clear_clip_groups()
         self.tabs.tab(self.clip_tab, state="normal")
 
+    def _write_retraction(
+            self,
+            title: str,
+            author_prompt: str,
+            prepare: Callable[
+                [str, str], tuple[PreparedOccurrenceRetraction, str]
+            ],
+            failure: str,
+    ) -> bool:
+        """Cere autorul și motivul, arată rezumatul și scrie retragerea.
+
+        prepare primește autorul și motivul și întoarce retragerea pregătită
+        și rezumatul ei. Întoarce False dacă nu s-a scris nimic.
+        """
+        answer = self._ask_author_and_reason(title, author_prompt, "Motivul")
+        if answer is None:
+            return False
+        author, reason = answer
+
+        try:
+            if self.on_occurrence_retraction is None:
+                raise ValueError("Contextul activ nu este disponibil.")
+
+            prepared, summary = prepare(author, reason)
+            if not messagebox.askyesno(title, summary, parent=self):
+                return False
+
+            self.on_occurrence_retraction(prepared)
+        except Exception as exc:
+            self._set_status(f"{failure} {exc}", STATUS_ERROR)
+            return False
+
+        self._discard_clip_proposals()
+        return True
+
     def _leave_confirmed_group(
             self,
             occurrence: URIRef,
@@ -1259,20 +1298,9 @@ class OntologyWindow(ttk.Frame):
             self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return False
 
-        title = "Scoate din grupul confirmat"
-        author_prompt = "Autorul modificării"
-        if intro:
-            author_prompt = f"{intro}\n\n{author_prompt}"
-
-        answer = self._ask_author_and_reason(title, author_prompt, "Motivul")
-        if answer is None:
-            return False
-        author, reason = answer
-
-        try:
-            if self.on_occurrence_retraction is None:
-                raise ValueError("Contextul activ nu este disponibil.")
-
+        def prepare(
+                author: str, reason: str,
+        ) -> tuple[PreparedOccurrenceRetraction, str]:
             prepared = prepare_occurrence_retraction(
                 context,
                 occurrence,
@@ -1284,22 +1312,103 @@ class OntologyWindow(ttk.Frame):
                 len(prepared.remaining),
                 len(prepared.reconnections),
             )
-            if not messagebox.askyesno(title, summary, parent=self):
-                return False
+            return prepared, summary
 
-            self.on_occurrence_retraction(prepared)
-        except Exception as exc:
-            message = f"Apariția nu a fost scoasă din grup. {exc}"
+        author_prompt = "Autorul modificării"
+        if intro:
+            author_prompt = f"{intro}\n\n{author_prompt}"
+
+        written = self._write_retraction(
+            "Scoate din grupul confirmat",
+            author_prompt,
+            prepare,
+            "Apariția nu a fost scoasă din grup.",
+        )
+        if written:
+            self._set_status(
+                f"„{label}” a ieșit din grupul confirmat. "
+                "Propune din nou grupurile.",
+                STATUS_SUCCESS,
+            )
+        return written
+
+    def _cancel_separation(
+            self,
+            occurrence: URIRef,
+            label: str,
+    ) -> bool | None:
+        """Anulează o separare a apariției, aleasă dintr-o listă.
+
+        Întoarce None dacă apariția nu este separată de nimeni și False
+        dacă expertul renunță sau dacă nu s-a scris nimic.
+        """
+        try:
+            context = self._current_session_context()
+            if context is None:
+                return None
+
+            separations = occurrence_separations(context, occurrence)
+            if not separations:
+                return None
+
+            in_group = object_for_occurrence(context, occurrence) is not None
+            frames = occurrence_frames(context)
+            choices = []
+            for index, separation in enumerate(separations):
+                text = separated_group_text(
+                    context, separation.others, frames,
+                )
+                choices.append((str(index), text))
+        except ValueError as exc:
+            message = f"Separările nu pot fi citite. {exc}"
             self._set_status(message, STATUS_ERROR)
             return False
 
-        self._discard_clip_proposals()
-        self._set_status(
-            f"„{label}” a ieșit din grupul confirmat. "
-            "Propune din nou grupurile.",
-            STATUS_SUCCESS,
+        if self.generating or self.checking_ontology:
+            self._set_status(BUSY_MESSAGE, STATUS_WARNING)
+            return False
+
+        title = "Anulează o separare"
+        row = ask_target_group(
+            self,
+            title,
+            f"Alege de cine nu mai este separată „{label}”.",
+            choices,
+            "Continuă",
         )
-        return True
+        if row is None:
+            return False
+
+        chosen = separations[int(row)]
+        group_text = choices[int(row)][1]
+
+        def prepare(
+                author: str, reason: str,
+        ) -> tuple[PreparedOccurrenceRetraction, str]:
+            prepared = prepare_separation_retraction(
+                context,
+                chosen,
+                decided_by=author,
+                justification=reason,
+            )
+            summary = cancel_separation_text(
+                label, group_text, len(prepared.retractions), in_group,
+            )
+            return prepared, summary
+
+        written = self._write_retraction(
+            title,
+            "Autorul modificării",
+            prepare,
+            "Separarea nu a fost anulată.",
+        )
+        if written:
+            self._set_status(
+                f"Separarea lui „{label}” a fost anulată. "
+                "Propune din nou grupurile.",
+                STATUS_SUCCESS,
+            )
+        return written
 
 
     def _record_report(
@@ -1894,7 +2003,7 @@ class OntologyWindow(ttk.Frame):
 
         items = []
         for _, member in ordered_members(group, self.clip_context):
-            number = frame_number(self.clip_context, member)
+            number = frame_number(self.clip_context, member.frame_id)
             if number is None:
                 label = "cadru necunoscut"
             else:
@@ -2085,7 +2194,7 @@ class OntologyWindow(ttk.Frame):
             return message, STATUS_ERROR
 
         if not decisions:
-            return "Asocierile selectate erau deja înregistrate.", None
+            return "Grupurile selectate erau deja confirmate.", None
 
         # Deciziile schimbă sesiunea, deci propunerile curente nu mai sunt valabile.
         self._discard_clip_proposals()
@@ -2167,6 +2276,7 @@ class OntologyWindow(ttk.Frame):
                             self.generating or self.checking_ontology
                     ),
                     leave_confirmed_group=self._leave_confirmed_group,
+                    cancel_separation=self._cancel_separation,
                 )
                 self.review.reasoner.set(engine)
                 self.review.pack(fill="both", expand=True)

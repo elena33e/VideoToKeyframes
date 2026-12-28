@@ -298,7 +298,7 @@ def _reasoning_description(
             f"• {item['subject']} {item['predicate']} {item['object']}"
             for item in inferences
         )
-    lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau identitatea obiectelor."])
+    lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau gruparea aparițiilor."])
     return summary, "\n".join(lines), colors.get(state, "firebrick")
 
 
@@ -456,11 +456,15 @@ class OntologyReview(ttk.Frame):
             leave_confirmed_group: Callable[
                                        [URIRef, str, str], bool | None
                                    ] | None = None,
+            cancel_separation: Callable[
+                                   [URIRef, str], bool | None
+                               ] | None = None,
     ) -> None:
         super().__init__(parent, padding=12)
         self.ontology_source = ontology_source
         self._get_external_busy = get_external_busy
         self._leave_confirmed_group = leave_confirmed_group
+        self._cancel_separation = cancel_separation
         self.reasoning_cache = (
             reasoning_cache
             if reasoning_cache is not None
@@ -555,6 +559,13 @@ class OntologyReview(ttk.Frame):
             command=self._leave_selected_group,
         )
         self.leave_group_button.pack(anchor="w", pady=(6, 0))
+        self.cancel_separation_button = ttk.Button(
+            detail_panel,
+            text="Anulează o separare…",
+            state="disabled",
+            command=self._cancel_selected_separation,
+        )
+        self.cancel_separation_button.pack(anchor="w", pady=(6, 0))
 
         relations_panel = ttk.Frame(detail_panel)
         relations_panel.pack(fill="both", expand=True, pady=(8, 0))
@@ -902,6 +913,12 @@ class OntologyReview(ttk.Frame):
             group_state = individual_state
         self.leave_group_button.configure(state=group_state)
 
+
+        separation_state = "disabled"
+        if self._cancel_separation is not None:
+            separation_state = individual_state
+        self.cancel_separation_button.configure(state=separation_state)
+
         can_add_relation = (
             self.ontology_source is not None
             and self._selected_individual() is not None
@@ -965,6 +982,27 @@ class OntologyReview(ttk.Frame):
             messagebox.showinfo(
                 "Scoate din grupul confirmat",
                 "Individul ales nu face parte dintr-un grup confirmat.",
+                parent=self,
+            )
+
+    def _cancel_selected_separation(self) -> None:
+        individual = self._selected_individual()
+        if individual is None or self._cancel_separation is None:
+            return
+
+        frame = self.frames[self.selector.current()]
+        graph = self._current_revision().graph
+        occurrence = frame.occurrence_for_individual(individual, graph)
+
+        cancelled = None
+        if occurrence is not None:
+            label = _label(graph, individual)
+            cancelled = self._cancel_separation(occurrence, label)
+
+        if cancelled is None:
+            messagebox.showinfo(
+                "Anulează o separare",
+                "Individul ales nu este separat de nicio apariție.",
                 parent=self,
             )
 

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
 from gui.ontology.clip_match_result import (
+    cancel_separation_text,
     clip_group_rows,
     clip_member_rows,
     clip_ungrouped_rows,
@@ -17,6 +18,7 @@ from gui.ontology.clip_match_result import (
     is_ungrouped_row,
     leave_group_text,
     ordered_members,
+    separated_group_text,
     ungrouped_text,
 )
 from session_context.identity.clip_matching.grouping import MatchGroup
@@ -418,10 +420,10 @@ class UngroupedRowsTest(unittest.TestCase):
     def test_confirmation_text_gives_every_count(self):
         text = confirmation_text(4, 2, 1, 3)
 
-        self.assertIn("same_object (apariții din același grup): 4", text)
-        self.assertIn("different_objects (separări): 2", text)
+        self.assertIn("Legături confirmate în grupuri: 4", text)
+        self.assertIn("Separări: 2", text)
         self.assertIn("neselectate (nu se înregistrează): 1", text)
-        self.assertIn("negrupate (rămân obiecte separate): 3", text)
+        self.assertIn("Apariții negrupate: 3", text)
         self.assertTrue(text.endswith("Înregistrezi deciziile?"))
 
     def test_leave_group_text_gives_what_remains_in_the_group(self):
@@ -442,6 +444,38 @@ class UngroupedRowsTest(unittest.TestCase):
 
         self.assertIn("se desface", text)
         self.assertNotIn("rămân în grup", text)
+
+    def test_separated_group_text_follows_the_order_of_the_frames(self):
+        context = make_context([self.left, self.right])
+        # frame-2 este primul cadru al sesiunii.
+        context.frame_iris = ("frame-2", "frame-1")
+        frames = {
+            self.left.occurrence_iri: "frame-1",
+            self.right.occurrence_iri: "frame-2",
+        }
+
+        group = separated_group_text(context, frozenset(frames), frames)
+        single = separated_group_text(
+            context, frozenset((self.left.occurrence_iri,)), frames,
+        )
+
+        self.assertEqual(
+            "Grup confirmat: Ou_frame-2 [cadrul 1], Ou_frame-1 [cadrul 2]",
+            group,
+        )
+        self.assertEqual("Ou_frame-1 [cadrul 2]", single)
+
+    def test_cancel_separation_text_says_nothing_is_united(self):
+        alone = cancel_separation_text("Ou_02", "Ou_05", 3, False)
+        grouped = cancel_separation_text("Ou_02", "Ou_05", 3, True)
+
+        for text in (alone, grouped):
+            self.assertIn("„Ou_02” nu mai este separată de:\nOu_05", text)
+            self.assertIn("Separări anulate: 3", text)
+            self.assertIn("nu se unesc automat", text)
+            self.assertTrue(text.endswith("Continui?"))
+        self.assertNotIn("tot grupul ei confirmat", alone)
+        self.assertIn("tot grupul ei confirmat", grouped)
 
     def test_confirmation_text_explains_the_scope_of_separations(self):
         with_separations = confirmation_text(1, 2, 0, 0)

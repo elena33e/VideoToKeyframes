@@ -21,7 +21,9 @@ from gui.ontology.window import (
 OCCURRENCE = URIRef("urn:test:occurrence")
 
 
-class LeaveConfirmedGroupTest(unittest.TestCase):
+class RetractionDialogCase(unittest.TestCase):
+    """Fereastra și callback-ul folosite de dialogurile de retragere."""
+
     def setUp(self):
         self.root = tk.Tk()
         self.root.withdraw()
@@ -39,9 +41,6 @@ class LeaveConfirmedGroupTest(unittest.TestCase):
 
         self.proposals = SimpleNamespace(groups=())
         self.window.clip_proposals = self.proposals
-        self.prepared = SimpleNamespace(
-            remaining=("a", "b"), reconnections=("legătură",),
-        )
 
         tracked_patch = patch(
             "gui.ontology.window.object_for_occurrence",
@@ -49,6 +48,20 @@ class LeaveConfirmedGroupTest(unittest.TestCase):
         )
         self.tracked = tracked_patch.start()
         self.addCleanup(tracked_patch.stop)
+
+    def assert_status_level(self, level):
+        for label in self.window.status_labels:
+            self.assertEqual(
+                STATUS_COLORS[level][0], str(label.cget("background")),
+            )
+
+
+class LeaveConfirmedGroupTest(RetractionDialogCase):
+    def setUp(self):
+        super().setUp()
+        self.prepared = SimpleNamespace(
+            remaining=("a", "b"), reconnections=("legătură",),
+        )
 
     def leave(self, texts=("Elena", "Greșeală"), accepted=True, intro=""):
         """Rulează dialogurile cu răspunsurile date."""
@@ -64,12 +77,6 @@ class LeaveConfirmedGroupTest(unittest.TestCase):
         ) as self.prepare:
             return self.window._leave_confirmed_group(
                 OCCURRENCE, "Ou_02", intro,
-            )
-
-    def assert_status_level(self, level):
-        for label in self.window.status_labels:
-            self.assertEqual(
-                STATUS_COLORS[level][0], str(label.cget("background")),
             )
 
     def test_accepted_change_is_written_and_clears_the_proposals(self):

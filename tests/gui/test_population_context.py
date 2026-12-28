@@ -26,6 +26,7 @@ from session_context.graph import (
     snapshot_session_context,
 )
 from session_context.identity.graph import (
+    active_decisions,
     object_for_occurrence,
     record_identity_decision,
 )
@@ -329,10 +330,8 @@ class PopulationContextGUITest(unittest.TestCase):
 
         self.assertEqual(before, set(self.context.identities))
 
-    def test_deleting_a_confirmed_individual_leaves_the_group_first(self):
-        review = self.checked_review()
-        self.confirm_identity(self.context)
-
+    def select_source_individual(self, review):
+        """Dă un tip individului e1 din cadrul curent și îl selectează."""
         frame = review.frames[review.selector.current()]
         revision = review._current_revision()
         individual = URIRef(frame.entity_iris_by_source_id["e1"])
@@ -341,6 +340,70 @@ class PopulationContextGUITest(unittest.TestCase):
         review._render_tree((individual, class_iri))
         occurrence = frame.occurrence_for_individual(
             individual, revision.graph
+        )
+        return individual, class_iri, occurrence
+
+    def test_cancelled_separation_is_saved_and_allows_the_group(self):
+        review = self.checked_review()
+        occurrences = []
+        for frame_id in self.context.frame_iris:
+            occurrences.append(entities_for_frame(self.context, frame_id)[0])
+        record_identity_decision(
+            self.context,
+            IdentityDecision(
+                session_id=self.context.session_id,
+                left_occurrence_iri=str(occurrences[0]),
+                right_occurrence_iri=str(occurrences[1]),
+                outcome="different_objects",
+                decided_by="test-user",
+                justification="Separare greșită de test.",
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "separat anterior"):
+            self.confirm_identity(self.context)
+
+        _, _, occurrence = self.select_source_individual(review)
+        self.assertIn(occurrence, occurrences)
+        self.assertEqual(
+            "normal", str(review.cancel_separation_button.cget("state")),
+        )
+
+        with patch(
+            "gui.ontology.window.ask_target_group", return_value="0",
+        ) as ask, patch(
+            "gui.ontology.window.simpledialog.askstring",
+            side_effect=["test-user", "Este același ou"],
+        ), patch(
+            "gui.ontology.window.messagebox.askyesno", return_value=True,
+        ) as summary:
+            review._cancel_selected_separation()
+
+        self.assertEqual(1, len(ask.call_args.args[3]))
+        self.assertIn("Separări anulate: 1", summary.call_args.args[1])
+        self.assertEqual(
+            [], active_decisions(self.context, "different_objects"),
+        )
+        self.assertFalse(self.app.session_context_dirty)
+
+        destination = self.app._session_store().path_for(
+            self.context.session_id,
+            self.context.source_sha256,
+        )
+        restored = load_session_context(destination)
+        self.assertEqual(
+            set(self.context.identities), set(restored.identities)
+        )
+
+        # Aceleași apariții pot fi acum confirmate împreună.
+        self.confirm_identity(self.context)
+        self.assertIsNotNone(object_for_occurrence(self.context, occurrence))
+
+    def test_deleting_a_confirmed_individual_leaves_the_group_first(self):
+        review = self.checked_review()
+        self.confirm_identity(self.context)
+        revision = review._current_revision()
+        individual, class_iri, occurrence = self.select_source_individual(
+            review
         )
         self.assertIsNotNone(object_for_occurrence(self.context, occurrence))
         self.assertEqual("normal", str(review.leave_group_button.cget("state")))

@@ -1,6 +1,6 @@
 """Afișarea grupurilor de apariții propuse pentru un clip."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from rdflib import Literal, RDF, RDFS, URIRef
 from rdflib.term import Node
 
@@ -29,30 +29,41 @@ def local_name(term: Node) -> str:
 
 def frame_number(
     context: SessionContext,
-    occurrence: MatchOccurrence,
+    frame_id: str,
 ) -> int | None:
-    """Numărul cadrului apariției în sesiune, începând de la 1."""
+    """Numărul cadrului în sesiune, începând de la 1."""
     frame_ids = []
-    for frame_id in context.frame_iris:
-        frame_ids.append(str(frame_id))
+    for known_id in context.frame_iris:
+        frame_ids.append(str(known_id))
 
-    if str(occurrence.frame_id) in frame_ids:
-        return frame_ids.index(str(occurrence.frame_id)) + 1
+    if str(frame_id) in frame_ids:
+        return frame_ids.index(str(frame_id)) + 1
     return None
+
+
+def _source_label(
+    context: SessionContext,
+    occurrence_iri: URIRef,
+    frame_id: str,
+) -> str:
+    """Numele apariției în observații, cu numărul cadrului."""
+    label = context.observations.value(occurrence_iri, RDFS.label)
+    if label is None:
+        label = local_name(occurrence_iri)
+
+    number = frame_number(context, frame_id)
+    if number is None:
+        return str(label)
+    return f"{label} [cadrul {number}]"
 
 
 def occurrence_label(
     context: SessionContext,
     occurrence: MatchOccurrence,
 ) -> str:
-    label = context.observations.value(occurrence.occurrence_iri, RDFS.label)
-    if label is None:
-        label = local_name(occurrence.occurrence_iri)
-
-    number = frame_number(context, occurrence)
-    if number is None:
-        return str(label)
-    return f"{label} [cadrul {number}]"
+    return _source_label(
+        context, occurrence.occurrence_iri, occurrence.frame_id,
+    )
 
 
 def _values_text(values: frozenset[Node]) -> str:
@@ -131,7 +142,7 @@ def _group_title(
         for class_iri in member.classes:
             class_names.add(local_name(class_iri))
 
-        number = frame_number(context, member)
+        number = frame_number(context, member.frame_id)
         if number is not None:
             numbers.add(number)
 
@@ -186,7 +197,7 @@ def _members_by_frame(
     """
     entries = []
     for position, member in enumerate(members):
-        number = frame_number(context, member)
+        number = frame_number(context, member.frame_id)
         if number is None:
             number = len(context.frame_iris) + 1
         entries.append((number, position, member))
@@ -274,8 +285,8 @@ def confirmation_text(
     lines = [
         "Se vor înregistra în contextul sesiunii:",
         "",
-        f"Decizii same_object (apariții din același grup): {pair_count}",
-        f"Decizii different_objects (separări): {separation_count}",
+        f"Legături confirmate în grupuri: {pair_count}",
+        f"Separări: {separation_count}",
     ]
     if separation_count > 0:
         lines.append(
@@ -287,7 +298,7 @@ def confirmation_text(
         f"{unselected_group_count}"
     )
     lines.append(
-        f"Apariții negrupate (rămân obiecte separate): {ungrouped_count}"
+        f"Apariții negrupate: {ungrouped_count}"
     )
     lines.append("")
     lines.append("Înregistrezi deciziile?")
@@ -311,6 +322,54 @@ def leave_group_text(
     lines.extend([
         "",
         "„Anulează ultima modificare” nu o va pune înapoi în grup.",
+        "",
+        "Continui?",
+    ])
+    return "\n".join(lines)
+
+def separated_group_text(
+    context: SessionContext,
+    members: Iterable[URIRef],
+    frames: Mapping[URIRef, str],
+) -> str:
+    """Un grup separat, descris prin aparițiile lui, în ordinea cadrelor."""
+    numbered = []
+    for occurrence_iri in members:
+        frame_id = frames[occurrence_iri]
+        number = frame_number(context, frame_id) or 0
+        label = _source_label(context, occurrence_iri, frame_id)
+        numbered.append((number, label))
+    numbered.sort()
+
+    labels = []
+    for _number, label in numbered:
+        labels.append(label)
+
+    text = ", ".join(labels)
+    if len(labels) > 1:
+        return f"Grup confirmat: {text}"
+    return text
+
+
+def cancel_separation_text(
+    label: str,
+    group_text: str,
+    decision_count: int,
+    in_confirmed_group: bool,
+) -> str:
+    """Ce se schimbă când se anulează o separare."""
+    lines = [
+        f"„{label}” nu mai este separată de:",
+        group_text,
+        "",
+        f"Separări anulate: {decision_count}",
+    ]
+    if in_confirmed_group:
+        lines.append("Anularea este valabilă pentru tot grupul ei confirmat.")
+
+    lines.extend([
+        "",
+        "Aparițiile nu se unesc automat, dar pot fi grupate din nou.",
         "",
         "Continui?",
     ])

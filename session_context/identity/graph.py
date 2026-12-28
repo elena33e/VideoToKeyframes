@@ -24,7 +24,7 @@ from ..models import SessionContext
 
 CTX = Namespace(OBSERVATION_NAMESPACE)
 Triple = tuple[URIRef, URIRef, Node]
-SAME_FRAME_MESSAGE = "Aparițiile din același cadru nu pot fi același obiect."
+SAME_FRAME_MESSAGE = "Două apariții din același cadru nu pot fi în același grup."
 
 
 def _node(
@@ -419,7 +419,7 @@ def record_identity_decision(
             for assigned in (left_object, right_object)
         ):
             raise ValueError(
-                "O apariție este deja asociată altui obiect urmărit."
+                "O apariție face deja parte din alt grup confirmat."
             )
 
         members = set(
@@ -433,7 +433,7 @@ def record_identity_decision(
 
             if pair <= members:
                 raise ValueError(
-                    "Asocierea contrazice o decizie de obiecte diferite."
+                    "Grupul conține apariții pe care le-ai separat anterior."
                 )
 
         pending.update({
@@ -447,7 +447,7 @@ def record_identity_decision(
         and left_object == right_object
     ):
         raise ValueError(
-            "Aparițiile sunt deja asociate aceluiași obiect."
+            "Aparițiile sunt deja în același grup confirmat."
         )
 
     decision_triples = _decision_triples(context, decision, target)
