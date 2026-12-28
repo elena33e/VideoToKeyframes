@@ -420,10 +420,10 @@ class UngroupedRowsTest(unittest.TestCase):
     def test_confirmation_text_gives_every_count(self):
         text = confirmation_text(4, 2, 1, 3)
 
-        self.assertIn("same_object (apariții din același grup): 4", text)
-        self.assertIn("different_objects (separări): 2", text)
+        self.assertIn("Legături confirmate în grupuri: 4", text)
+        self.assertIn("Separări: 2", text)
         self.assertIn("neselectate (nu se înregistrează): 1", text)
-        self.assertIn("negrupate (rămân obiecte separate): 3", text)
+        self.assertIn("Apariții negrupate: 3", text)
         self.assertTrue(text.endswith("Înregistrezi deciziile?"))
 
     def test_leave_group_text_gives_what_remains_in_the_group(self):

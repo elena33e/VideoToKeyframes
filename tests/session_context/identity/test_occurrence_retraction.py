@@ -221,7 +221,7 @@ class OccurrenceRetractionTest(unittest.TestCase):
         self.prepare(1)
         self.assertEqual(before, set(self.context.identities))
 
-        with self.assertRaisesRegex(ValueError, "nu este asociată"):
+        with self.assertRaisesRegex(ValueError, "nu face parte dintr-un grup"):
             self.prepare(5)
         with self.assertRaises(ValueError):
             self.prepare(1, justification="   ")
@@ -339,7 +339,7 @@ class OccurrenceRetractionTest(unittest.TestCase):
         )
         for member in (0, 1, 2):
             with self.subTest(member=member):
-                with self.assertRaisesRegex(ValueError, "contrazice"):
+                with self.assertRaisesRegex(ValueError, "separat anterior"):
                     self.join(member, 3, tracked_iri)
 
     def test_separations_of_the_whole_confirmed_group_are_cancelled(self):

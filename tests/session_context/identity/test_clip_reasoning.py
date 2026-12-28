@@ -434,7 +434,7 @@ class ClipReasoningTest(unittest.TestCase):
         )
 
         self.assert_refused_before_hermit(
-            "contrazice o decizie", self.proposals_for(group), group,
+            "separat anterior", self.proposals_for(group), group,
         )
 
     def test_pending_separation_from_a_confirmed_group_is_refused(self):
@@ -447,7 +447,7 @@ class ClipReasoningTest(unittest.TestCase):
         )
 
         self.assert_refused_before_hermit(
-            "contrazice o decizie", proposals, group,
+            "separat anterior", proposals, group,
         )
 
     def test_uniting_two_confirmed_groups_is_refused_before_hermit(self):
@@ -579,7 +579,7 @@ class ClipReasoningTest(unittest.TestCase):
         group = self.group_of(self.link(self.b, self.c, 0.9))
         proposals = self.proposals_for(group)
 
-        with self.assertRaisesRegex(ValueError, "două obiecte deja urmărite"):
+        with self.assertRaisesRegex(ValueError, "două grupuri deja confirmate"):
             self.prepare(proposals, group)
 
     def test_apply_rejects_a_session_changed_after_verification(self):
@@ -768,7 +768,7 @@ class ClipReasoningTest(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(
-            ValueError, "contrazice o decizie de obiecte diferite",
+            ValueError, "separat anterior",
         ):
             self.prepare(proposals, group)
 
@@ -782,7 +782,7 @@ class ClipReasoningTest(unittest.TestCase):
             self.proposals_for(group), separations=((self.a, self.b),),
         )
 
-        with self.assertRaisesRegex(ValueError, "deja asociate aceluiași obiect"):
+        with self.assertRaisesRegex(ValueError, "deja în același grup confirmat"):
             self.prepare(proposals, group)
 
     def test_incompatible_selection_writes_no_separation(self):

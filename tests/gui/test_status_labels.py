@@ -16,7 +16,7 @@ from tests.session_context.identity.test_clip_editing_sequences import (
 
 LONGEST_REFUSAL = (
     "Apariția Vas_c [cadrul 3] nu poate fi adăugată în niciun grup. "
-    "Aparițiile din același cadru nu pot fi același obiect. "
+    "Două apariții din același cadru nu pot fi în același grup. "
     "Apariția a fost despărțită anterior de un membru al grupului."
 )
 MINIMUM_WIDTH = 700

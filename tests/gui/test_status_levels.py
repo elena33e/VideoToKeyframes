@@ -231,7 +231,7 @@ class StatusLevelsTest(unittest.TestCase):
 
         message, level = self.finish(self.prepared())
 
-        self.assertIn("erau deja înregistrate", message)
+        self.assertIn("erau deja confirmate", message)
         self.assertIsNone(level)
 
     def test_a_failed_recording_is_red(self):

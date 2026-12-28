@@ -298,7 +298,7 @@ def _reasoning_description(
             f"• {item['subject']} {item['predicate']} {item['object']}"
             for item in inferences
         )
-    lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau identitatea obiectelor."])
+    lines.extend(["", "Verificarea folosește faptele propuse din mini-graf. Consistența nu confirmă observațiile vizuale sau gruparea aparițiilor."])
     return summary, "\n".join(lines), colors.get(state, "firebrick")
 
 

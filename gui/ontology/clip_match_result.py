@@ -285,8 +285,8 @@ def confirmation_text(
     lines = [
         "Se vor înregistra în contextul sesiunii:",
         "",
-        f"Decizii same_object (apariții din același grup): {pair_count}",
-        f"Decizii different_objects (separări): {separation_count}",
+        f"Legături confirmate în grupuri: {pair_count}",
+        f"Separări: {separation_count}",
     ]
     if separation_count > 0:
         lines.append(
@@ -298,7 +298,7 @@ def confirmation_text(
         f"{unselected_group_count}"
     )
     lines.append(
-        f"Apariții negrupate (rămân obiecte separate): {ungrouped_count}"
+        f"Apariții negrupate: {ungrouped_count}"
     )
     lines.append("")
     lines.append("Înregistrezi deciziile?")

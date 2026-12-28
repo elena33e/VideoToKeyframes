@@ -162,7 +162,7 @@ def prepare_occurrence_retraction(
     occurrence = URIRef(occurrence_iri)
     tracked_iri = object_for_occurrence(context, occurrence)
     if tracked_iri is None:
-        raise ValueError("Apariția nu este asociată unui obiect.")
+        raise ValueError("Apariția nu face parte dintr-un grup confirmat.")
 
     graph = context.identities
     retractions = []

@@ -2194,7 +2194,7 @@ class OntologyWindow(ttk.Frame):
             return message, STATUS_ERROR
 
         if not decisions:
-            return "Asocierile selectate erau deja înregistrate.", None
+            return "Grupurile selectate erau deja confirmate.", None
 
         # Deciziile schimbă sesiunea, deci propunerile curente nu mai sunt valabile.
         self._discard_clip_proposals()

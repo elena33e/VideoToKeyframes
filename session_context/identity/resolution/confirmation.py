@@ -75,7 +75,7 @@ def _stage_identity_pairs(
 
         tracked_iris = {existing[member] for member in members} - {None}
         if len(tracked_iris) > 1:
-            raise ValueError("Selecția ar uni două obiecte deja urmărite.")
+            raise ValueError("Selecția ar uni două grupuri deja confirmate.")
 
         if tracked_iris:
             tracked_iri = next(iter(tracked_iris))

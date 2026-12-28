@@ -359,7 +359,7 @@ class PopulationContextGUITest(unittest.TestCase):
                 justification="Separare greșită de test.",
             ),
         )
-        with self.assertRaisesRegex(ValueError, "contrazice"):
+        with self.assertRaisesRegex(ValueError, "separat anterior"):
             self.confirm_identity(self.context)
 
         _, _, occurrence = self.select_source_individual(review)

@@ -222,8 +222,8 @@ class ClipConfirmationTabTest(unittest.TestCase):
         title, summary = ask.call_args.args
         self.assertEqual(title, "Confirmă grupurile")
         self.assertIs(ask.call_args.kwargs["parent"], self.window)
-        self.assertIn("same_object (apariții din același grup): 3", summary)
-        self.assertIn("different_objects (separări): 2", summary)
+        self.assertIn("Legături confirmate în grupuri: 3", summary)
+        self.assertIn("Separări: 2", summary)
         self.on_confirmation.assert_called_once_with(prepared)
 
     def test_refusing_the_summary_records_nothing_and_keeps_the_list(self):
@@ -253,7 +253,7 @@ class ClipConfirmationTabTest(unittest.TestCase):
 
         summary = ask.call_args.args[1]
         self.assertIn("neselectate (nu se înregistrează): 1", summary)
-        self.assertIn("negrupate (rămân obiecte separate): 2", summary)
+        self.assertIn("Apariții negrupate: 2", summary)
 
     def test_the_summary_counts_a_selected_member_as_its_group(self):
         self.window.clip_groups.selection_set("0:1")
@@ -271,7 +271,7 @@ class ClipConfirmationTabTest(unittest.TestCase):
 
         ask.assert_not_called()
         self.on_confirmation.assert_called_once()
-        self.assertIn("erau deja înregistrate", self.window.status.get())
+        self.assertIn("erau deja confirmate", self.window.status.get())
 
     def test_blocked_confirmation_does_not_show_the_summary(self):
         prepared = self.prepared_with(status="incompatible", pairs=0)
