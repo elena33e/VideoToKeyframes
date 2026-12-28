@@ -2366,7 +2366,7 @@ class WorkflowGUI:
             self,
             prepared: PreparedOccurrenceRetraction,
     ) -> None:
-        """Scoate o apariție din obiectul ei și salvează contextul."""
+        """Scrie retragerile pregătite pentru o apariție și salvează contextul."""
         context = self._current_population_context()
         apply_occurrence_retraction(context, prepared)
         self._mark_context_changed()

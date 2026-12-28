@@ -135,6 +135,42 @@ class SelectedIndividualTest(unittest.TestCase):
                     box.showinfo.call_args.args[1],
                 )
 
+    def cancel_separation(self, answer, occurrence=OCCURRENCE):
+        """Apasă „Anulează o separare…”; întoarce callback-ul și mesajele."""
+        review, revision = self.make_review(None, occurrence)
+        review._cancel_separation = Mock(return_value=answer)
+        with patch("gui.ontology.review.messagebox") as box:
+            OntologyReview._cancel_selected_separation(review)
+
+        self.assertTrue(self.individual_exists(revision))
+        self.assertFalse(revision.can_undo)
+        return review._cancel_separation, box
+
+    def test_cancelling_a_separation_needs_no_extra_message(self):
+        # False înseamnă că expertul a renunțat sau că bara arată motivul.
+        for answer in (True, False):
+            with self.subTest(answer=answer):
+                cancel, box = self.cancel_separation(answer)
+
+                cancel.assert_called_once_with(OCCURRENCE, "individual")
+                box.showinfo.assert_not_called()
+
+    def test_an_individual_without_separations_is_explained(self):
+        for label, occurrence in (
+            ("fără separări", OCCURRENCE),
+            ("fără apariție", None),
+        ):
+            with self.subTest(label=label):
+                cancel, box = self.cancel_separation(None, occurrence)
+
+                self.assertEqual(
+                    occurrence is not None, cancel.called,
+                )
+                self.assertIn(
+                    "nu este separat de nicio apariție",
+                    box.showinfo.call_args.args[1],
+                )
+
 
 class RemoveWithIsolatedNeighborsTest(unittest.TestCase):
     """Întrebarea despre vecinii rămași fără nicio relație."""

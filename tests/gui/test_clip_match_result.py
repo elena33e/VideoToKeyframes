@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
 from gui.ontology.clip_match_result import (
+    cancel_separation_text,
     clip_group_rows,
     clip_member_rows,
     clip_ungrouped_rows,
@@ -17,6 +18,7 @@ from gui.ontology.clip_match_result import (
     is_ungrouped_row,
     leave_group_text,
     ordered_members,
+    separated_group_text,
     ungrouped_text,
 )
 from session_context.identity.clip_matching.grouping import MatchGroup
@@ -442,6 +444,38 @@ class UngroupedRowsTest(unittest.TestCase):
 
         self.assertIn("se desface", text)
         self.assertNotIn("rămân în grup", text)
+
+    def test_separated_group_text_follows_the_order_of_the_frames(self):
+        context = make_context([self.left, self.right])
+        # frame-2 este primul cadru al sesiunii.
+        context.frame_iris = ("frame-2", "frame-1")
+        frames = {
+            self.left.occurrence_iri: "frame-1",
+            self.right.occurrence_iri: "frame-2",
+        }
+
+        group = separated_group_text(context, frozenset(frames), frames)
+        single = separated_group_text(
+            context, frozenset((self.left.occurrence_iri,)), frames,
+        )
+
+        self.assertEqual(
+            "Grup confirmat: Ou_frame-2 [cadrul 1], Ou_frame-1 [cadrul 2]",
+            group,
+        )
+        self.assertEqual("Ou_frame-1 [cadrul 2]", single)
+
+    def test_cancel_separation_text_says_nothing_is_united(self):
+        alone = cancel_separation_text("Ou_02", "Ou_05", 3, False)
+        grouped = cancel_separation_text("Ou_02", "Ou_05", 3, True)
+
+        for text in (alone, grouped):
+            self.assertIn("„Ou_02” nu mai este separată de:\nOu_05", text)
+            self.assertIn("Separări anulate: 3", text)
+            self.assertIn("nu se unesc automat", text)
+            self.assertTrue(text.endswith("Continui?"))
+        self.assertNotIn("tot grupul ei confirmat", alone)
+        self.assertIn("tot grupul ei confirmat", grouped)
 
     def test_confirmation_text_explains_the_scope_of_separations(self):
         with_separations = confirmation_text(1, 2, 0, 0)
