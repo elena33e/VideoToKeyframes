@@ -13,8 +13,9 @@ from ..clip_matching.grouping import MatchGroup
 from ..clip_matching.matcher import MatchCandidate, MatchOccurrence
 from ..clip_matching.scoring import CandidateScore
 from .reasoning import ClipMatchProposals
+from ..connectivity import missing_links
+from ..graph import SAME_FRAME_MESSAGE
 
-SAME_FRAME_MESSAGE = "Aparițiile din același cadru nu pot fi același obiect."
 
 def group_index_of(
     proposals: ClipMatchProposals,
@@ -59,30 +60,20 @@ def _connected_links(
     cărui legături nu leagă toți membrii ar fi confirmat ca mai multe
     grupuri. Capetele fiecărei legături trebuie să fie în members.
     """
-    parent = {}
+    occurrences = {}
     for member in members:
-        parent[member.occurrence_iri] = member.occurrence_iri
+        occurrences[member.occurrence_iri] = member
 
-    def find(iri: URIRef) -> URIRef:
-        while parent[iri] != iri:
-            parent[iri] = parent[parent[iri]]
-            iri = parent[iri]
-        return iri
-
+    pairs = []
     for link in links:
-        left_root = find(link.candidate.left.occurrence_iri)
-        right_root = find(link.candidate.right.occurrence_iri)
-        if left_root != right_root:
-            parent[right_root] = left_root
+        pairs.append((
+            link.candidate.left.occurrence_iri,
+            link.candidate.right.occurrence_iri,
+        ))
 
     result = list(links)
-    first_member = members[0]
-    for member in members[1:]:
-        member_root = find(member.occurrence_iri)
-        first_root = find(first_member.occurrence_iri)
-        if member_root != first_root:
-            result.append(_manual_link(first_member, member))
-            parent[member_root] = first_root
+    for left, right in missing_links(tuple(occurrences), pairs):
+        result.append(_manual_link(occurrences[left], occurrences[right]))
     return tuple(result)
 
 

@@ -14,9 +14,10 @@ from interpretation.config import OBSERVATION_NAMESPACE, SESSION_BASE_IRI
 
 from .identity.models import (
     IdentityDecision,
+    IdentityRetraction,
     TrackedObject,
 )
-from .identity.graph import record_identity_decision
+from .identity.graph import record_identity_decision, retract_decision
 from .models import SessionContext
 
 
@@ -41,17 +42,91 @@ def _one(
     return value
 
 
+def _text(graph: Graph, subject: Node, predicate: URIRef) -> str:
+    """Textul unui câmp obligatoriu, prezent o singură dată."""
+    return str(_one(graph, subject, predicate, Literal))
+
+
+def _read_objects(graph: Graph) -> dict[Node, TrackedObject]:
+    objects = {}
+    for node in graph.subjects(RDF.type, CTX.TrackedObject):
+        objects[node] = TrackedObject.model_validate({
+            "session_id": _text(graph, node, CTX.sessionId),
+            "object_id": _text(graph, node, CTX.objectId),
+            "created_at": _text(graph, node, DCTERMS.created),
+        })
+    return objects
+
+
+def _read_decision(
+    graph: Graph,
+    node: Node,
+    objects: dict[Node, TrackedObject],
+) -> tuple[IdentityDecision, TrackedObject | None]:
+    """Decizia unui nod și obiectul ei, dacă are."""
+    outcome = _text(graph, node, CTX.identityOutcome)
+    tracked = None
+
+    if outcome == "same_object":
+        target = _one(graph, node, CTX.assignedObject, URIRef)
+        tracked = objects.get(target)
+        if tracked is None:
+            raise ValueError("Decizia indică un obiect necunoscut.")
+    elif list(graph.objects(node, CTX.assignedObject)):
+        raise ValueError("Decizia nu permite un obiect asociat.")
+
+    decision = IdentityDecision.model_validate({
+        "session_id": _text(graph, node, CTX.sessionId),
+        "decision_id": _text(graph, node, CTX.decisionId),
+        "left_occurrence_iri": str(
+            _one(graph, node, CTX.leftOccurrence, URIRef)
+        ),
+        "right_occurrence_iri": str(
+            _one(graph, node, CTX.rightOccurrence, URIRef)
+        ),
+        "outcome": outcome,
+        "object_id": tracked.object_id if tracked is not None else None,
+        "decided_by": _text(graph, node, CTX.decidedBy),
+        "justification": _text(graph, node, CTX.justification),
+        "created_at": _text(graph, node, DCTERMS.created),
+    })
+    return decision, tracked
+
+
+def _read_retraction(
+    graph: Graph,
+    node: Node,
+    decision_id: str,
+) -> IdentityRetraction:
+    return IdentityRetraction.model_validate({
+        "session_id": _text(graph, node, CTX.sessionId),
+        "retraction_id": _text(graph, node, CTX.retractionId),
+        "decision_id": decision_id,
+        "decided_by": _text(graph, node, CTX.decidedBy),
+        "justification": _text(graph, node, CTX.justification),
+        "created_at": _text(graph, node, DCTERMS.created),
+    })
+
+
 def _validate_identities(context: SessionContext) -> None:
     """Reconstituie în memorie deciziile, folosind validările existente."""
     graph = context.identities
-    objects = {}
+    objects = _read_objects(graph)
 
-    for node in graph.subjects(RDF.type, CTX.TrackedObject):
-        objects[node] = TrackedObject.model_validate({
-            "session_id": str(_one(graph, node, CTX.sessionId, Literal)),
-            "object_id": str(_one(graph, node, CTX.objectId, Literal)),
-            "created_at": str(_one(graph, node, DCTERMS.created, Literal)),
-        })
+    retraction_nodes = {}
+    for node in graph.subjects(RDF.type, CTX.IdentityRetraction):
+        decision_node = _one(graph, node, CTX.retractedDecision, URIRef)
+        retraction_nodes[decision_node] = node
+
+    retracted_nodes = []
+    active_nodes = []
+    for node in sorted(
+        set(graph.subjects(RDF.type, CTX.IdentityDecision)), key=str
+    ):
+        if node in retraction_nodes:
+            retracted_nodes.append(node)
+        else:
+            active_nodes.append(node)
 
     scratch = Dataset()
     for triple in context.observations:
@@ -59,38 +134,17 @@ def _validate_identities(context: SessionContext) -> None:
 
     rebuilt = replace(context, dataset=scratch)
 
-    for node in sorted(
-        set(graph.subjects(RDF.type, CTX.IdentityDecision)), key=str
-    ):
-        outcome = str(_one(graph, node, CTX.identityOutcome, Literal))
-        tracked = None
+    # Deciziile retrase se reiau primele, ca să nu contrazică deciziile active.
+    for node in retracted_nodes:
+        decision, tracked = _read_decision(graph, node, objects)
+        record_identity_decision(rebuilt, decision, new_object=tracked)
+        retraction = _read_retraction(
+            graph, retraction_nodes[node], decision.decision_id
+        )
+        retract_decision(rebuilt, retraction)
 
-        if outcome == "same_object":
-            target = _one(graph, node, CTX.assignedObject, URIRef)
-            tracked = objects.get(target)
-            if tracked is None:
-                raise ValueError("Decizia indică un obiect necunoscut.")
-        elif list(graph.objects(node, CTX.assignedObject)):
-            raise ValueError("Decizia nu permite un obiect asociat.")
-
-        decision = IdentityDecision.model_validate({
-            "session_id": str(_one(graph, node, CTX.sessionId, Literal)),
-            "decision_id": str(_one(graph, node, CTX.decisionId, Literal)),
-            "left_occurrence_iri": str(
-                _one(graph, node, CTX.leftOccurrence, URIRef)
-            ),
-            "right_occurrence_iri": str(
-                _one(graph, node, CTX.rightOccurrence, URIRef)
-            ),
-            "outcome": outcome,
-            "object_id": tracked.object_id if tracked is not None else None,
-            "decided_by": str(_one(graph, node, CTX.decidedBy, Literal)),
-            "justification": str(
-                _one(graph, node, CTX.justification, Literal)
-            ),
-            "created_at": str(_one(graph, node, DCTERMS.created, Literal)),
-        })
-
+    for node in active_nodes:
+        decision, tracked = _read_decision(graph, node, objects)
         record_identity_decision(rebuilt, decision, new_object=tracked)
 
     if set(rebuilt.identities) != set(graph):

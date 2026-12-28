@@ -25,10 +25,16 @@ from session_context.identity.clip_matching.matcher import (
 from session_context.identity.clip_matching.scoring import CandidateScore
 from session_context.identity.graph import (
     CTX,
+    active_decisions,
     object_for_occurrence,
     record_identity_decision,
+    retract_decision,
 )
-from session_context.identity.models import IdentityDecision, TrackedObject
+from session_context.identity.models import (
+    IdentityDecision,
+    IdentityRetraction,
+    TrackedObject,
+)
 from session_context.identity.resolution.confirmation import (
     apply_clip_match_confirmation,
     prepare_clip_match_confirmation,
@@ -155,18 +161,27 @@ class ClipReasoningTest(unittest.TestCase):
 
     def record_decision(self, left, right, outcome, tracked=None):
         object_id = tracked.object_id if tracked is not None else None
-        record_identity_decision(
+        decision = IdentityDecision(
+            session_id=self.context.session_id,
+            left_occurrence_iri=str(left),
+            right_occurrence_iri=str(right),
+            outcome=outcome,
+            object_id=object_id,
+            decided_by="operator",
+            justification="Decizie de test.",
+        )
+        record_identity_decision(self.context, decision, new_object=tracked)
+        return decision
+
+    def retract(self, decision):
+        retract_decision(
             self.context,
-            IdentityDecision(
+            IdentityRetraction(
                 session_id=self.context.session_id,
-                left_occurrence_iri=str(left),
-                right_occurrence_iri=str(right),
-                outcome=outcome,
-                object_id=object_id,
+                decision_id=decision.decision_id,
                 decided_by="operator",
-                justification="Decizie de test.",
+                justification="Retragere de test.",
             ),
-            new_object=tracked,
         )
 
     def verify(self, proposals, *groups):
@@ -262,6 +277,20 @@ class ClipReasoningTest(unittest.TestCase):
         self.assertEqual(1, len(proposals.groups))
         self.assertEqual(
             {self.a, self.b},
+            self.member_iris(proposals.groups[0]),
+        )
+
+    def test_retracted_separation_no_longer_blocks_the_merge(self):
+        separation = self.record_decision(
+            self.a, self.c, "different_objects",
+        )
+        self.retract(separation)
+
+        proposals = self.propose()
+
+        self.assertEqual(1, len(proposals.groups))
+        self.assertEqual(
+            {self.a, self.b, self.c},
             self.member_iris(proposals.groups[0]),
         )
 
@@ -473,6 +502,19 @@ class ClipReasoningTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "s-au schimbat după verificare"):
             self.apply(prepared)
 
+    def test_apply_rejects_a_retraction_made_after_verification(self):
+        separation = self.record_decision(
+            self.c, self.d, "different_objects",
+        )
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = self.proposals_for(group)
+        prepared = self.prepare(proposals, group)
+
+        self.retract(separation)
+
+        with self.assertRaisesRegex(ValueError, "s-au schimbat după verificare"):
+            self.apply(prepared)
+
     # --- ștergerea unui individ din revizie ----------------------------
 
     def remove_individual_of(self, occurrence):
@@ -607,6 +649,24 @@ class ClipReasoningTest(unittest.TestCase):
             [frozenset((self.a, self.c))],
             self.recorded_pairs("different_objects"),
         )
+
+    def test_retracted_separation_can_be_recorded_again(self):
+        retracted = self.record_decision(
+            self.a, self.c, "different_objects",
+        )
+        self.retract(retracted)
+        group = self.group_of(self.link(self.a, self.b, 0.9))
+        proposals = replace(
+            self.proposals_for(group), separations=((self.a, self.c),),
+        )
+
+        prepared = self.prepare(proposals, group)
+        self.apply(prepared)
+
+        self.assertEqual(1, prepared.separation_count)
+        active = active_decisions(self.context, "different_objects")
+        self.assertEqual(1, len(active))
+        self.assertIn(active[0], prepared.decision_iris)
 
     def test_separation_contradicting_the_selected_group_is_refused(self):
         group = self.group_of(

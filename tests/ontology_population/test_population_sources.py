@@ -18,6 +18,14 @@ from ontology_population.service import (
 )
 from ontology_population.session import _population_observation
 from session_context.graph import build_session_context
+from session_context.identity.graph import (
+    record_identity_decision,
+    retract_decision,
+)
+from session_context.identity.models import (
+    IdentityDecision,
+    IdentityRetraction,
+)
 from rdflib import Graph, OWL, RDF, URIRef
 
 from ontology_population.bindings import (
@@ -173,10 +181,11 @@ class PopulationSourcesTest(unittest.TestCase):
             usage={"total_tokens": 10},
         )
 
-    def populate(self, observations):
-        context = build_session_context(
-            self.session_document()
-        )
+    def populate(self, observations, context=None):
+        if context is None:
+            context = build_session_context(
+                self.session_document()
+            )
 
         return populate_batch(
             observations,
@@ -337,6 +346,39 @@ class PopulationSourcesTest(unittest.TestCase):
             [],
             entry["observation"]["entities"][0]["characteristics"],
         )
+
+    def test_retracted_decisions_are_not_sent_to_the_model(self):
+        first = self.observation("frame-1")
+        second = self.observation("frame-2")
+        context = build_session_context(self.session_document())
+
+        def separate(justification):
+            decision = IdentityDecision(
+                session_id=context.session_id,
+                left_occurrence_iri=first.occurrence_iris_by_source_id["e1"],
+                right_occurrence_iri=second.occurrence_iris_by_source_id["e1"],
+                outcome="different_objects",
+                decided_by="test_user",
+                justification=justification,
+            )
+            record_identity_decision(context, decision)
+            return decision
+
+        retracted = separate("Separare greșită.")
+        retract_decision(context, IdentityRetraction(
+            session_id=context.session_id,
+            decision_id=retracted.decision_id,
+            decided_by="test_user",
+            justification="Motivul retragerii.",
+        ))
+        separate("Separare valabilă.")
+
+        self.populate([first], context=context)
+
+        sent = self.requests[0]["session_context"]["identities_turtle"]
+        self.assertIn("Separare valabilă.", sent)
+        self.assertNotIn("Separare greșită.", sent)
+        self.assertNotIn("Motivul retragerii.", sent)
 
     def test_revision_fingerprint_tracks_same_size_edits_and_undo(self):
         from ontology.loader import graph_sha256

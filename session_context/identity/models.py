@@ -104,3 +104,16 @@ class IdentityDecision(IdentityRecord):
             )
 
         return self
+
+
+
+class IdentityRetraction(IdentityRecord):
+    """Retragerea unei decizii; decizia rămâne înregistrată."""
+
+    retraction_id: LocalID = Field(
+        default_factory=lambda: uuid4().hex
+    )
+
+    decision_id: LocalID
+    decided_by: NonEmptyText
+    justification: NonEmptyText

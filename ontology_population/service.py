@@ -12,6 +12,7 @@ from rdflib import Graph, Literal, Namespace, RDFS, URIRef
 from interpretation.config import OBSERVATION_NAMESPACE
 from session_context.characteristics.comparison import characteristics_for_occurrence
 from session_context.graph import entities_for_frame
+from session_context.identity.graph import active_identity_graph
 from session_context.models import SessionContext
 from interpretation.observations import ImageObservation
 from session_context.identity.models import AbsoluteIRI
@@ -326,7 +327,9 @@ def _population_context(
         "observations_graph_iri": str(context.observations_iri),
         "identities_graph_iri": str(context.identities_iri),
         "observations_turtle": observations.serialize(format="turtle"),
-        "identities_turtle": context.identities.serialize(format="turtle"),
+        "identities_turtle": active_identity_graph(context).serialize(
+            format="turtle"
+        ),
     }
 
 

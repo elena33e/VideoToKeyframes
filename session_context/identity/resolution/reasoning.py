@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from collections import defaultdict
 
 from ontology.loader import graph_sha256
-from rdflib import Graph, Literal, OWL, URIRef
+from rdflib import Graph, OWL, URIRef
 
 from ontology.reader import OntologySource
 from ontology_population.state import PopulationState
@@ -16,10 +16,13 @@ from reasoning.identity import (
     verify_identity_baseline,
     verify_identity_pairs,
 )
-from session_context.graph import OBS
 from session_context.models import SessionContext
 
-from ..graph import object_for_occurrence
+from ..graph import (
+    active_decisions,
+    decision_occurrences,
+    object_for_occurrence,
+)
 from ..abox import prepare_clip_abox
 from ..clip_matching.grouping import MatchGroup, build_match_groups
 from ..clip_matching.matcher import MatchOccurrence, clip_occurrences
@@ -39,14 +42,8 @@ def _include_existing_decisions(
             if representative != individual:
                 baseline.add((representative, OWL.sameAs, individual))
 
-    identities = context.identities
-    for decision in identities.subjects(
-        OBS.identityOutcome, Literal("different_objects")
-    ):
-        left = identities.value(decision, OBS.leftOccurrence, any=False)
-        right = identities.value(decision, OBS.rightOccurrence, any=False)
-        if not isinstance(left, URIRef) or not isinstance(right, URIRef):
-            raise ValueError("Decizia de identitate conține apariții invalide.")
+    for decision_iri in active_decisions(context, "different_objects"):
+        left, right = decision_occurrences(context, decision_iri)
 
         # Un membru populat al aceluiași obiect poate păstra diferența
         # acceptată chiar dacă apariția originală nu a fost populată.
