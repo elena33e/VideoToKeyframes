@@ -22,10 +22,15 @@ from ..models import IdentityDecision, IdentityRetraction
 
 @dataclass(frozen=True)
 class PreparedOccurrenceRetraction:
-    """Ce se scrie când o apariție iese din obiectul ei."""
+    """Ce se scrie când o apariție iese din obiectul ei.
+
+    remaining conține ceilalți membri. Dacă este unul singur, iese și el,
+    fiindcă nu mai are cu cine să fie legat.
+    """
 
     retractions: tuple[IdentityRetraction, ...]
     reconnections: tuple[IdentityDecision, ...]
+    remaining: tuple[URIRef, ...]
 
 
 def _remaining_members(
@@ -108,6 +113,7 @@ def prepare_occurrence_retraction(
     return PreparedOccurrenceRetraction(
         retractions=tuple(retractions),
         reconnections=tuple(reconnections),
+        remaining=tuple(remaining),
     )
 
 

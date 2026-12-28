@@ -114,6 +114,10 @@ class OccurrenceRetractionTest(unittest.TestCase):
         )
         self.assertEqual(2, len(prepared.retractions))
         self.assertEqual(1, len(prepared.reconnections))
+        self.assertCountEqual(
+            [self.occurrences[0], self.occurrences[2], self.occurrences[3]],
+            prepared.remaining,
+        )
 
         reconnection = prepared.reconnections[0]
         self.assertEqual("operator", reconnection.decided_by)

@@ -25,10 +25,16 @@ from session_context.graph import (
     entities_for_frame,
     snapshot_session_context,
 )
-from session_context.identity.graph import record_identity_decision
+from session_context.identity.graph import (
+    object_for_occurrence,
+    record_identity_decision,
+)
 from session_context.identity.models import (
     IdentityDecision,
     TrackedObject,
+)
+from session_context.identity.resolution.retraction import (
+    prepare_occurrence_retraction,
 )
 from session_context.persistence import load_session_context
 from workflow.jsonld import session_to_jsonld
@@ -278,6 +284,92 @@ class PopulationContextGUITest(unittest.TestCase):
         )
 
         self.assertEqual(2, len(self.records(restored)))
+
+    def prepared_retraction(self):
+        """Confirmă perechea din sesiune și pregătește scoaterea primeia."""
+        self.confirm_identity(self.context)
+        frame_id = next(iter(self.context.frame_iris))
+        occurrence = entities_for_frame(self.context, frame_id)[0]
+        prepared = prepare_occurrence_retraction(
+            self.context,
+            occurrence,
+            decided_by="test-user",
+            justification="Retragere de test.",
+        )
+        return occurrence, prepared
+
+    def test_occurrence_retraction_is_applied_and_saved(self):
+        occurrence, prepared = self.prepared_retraction()
+        self.assertIsNotNone(object_for_occurrence(self.context, occurrence))
+
+        self.app._receive_occurrence_retraction(prepared)
+
+        self.assertIs(self.context, self.app.session_context)
+        self.assertIsNone(object_for_occurrence(self.context, occurrence))
+        self.assertFalse(self.app.session_context_dirty)
+
+        destination = self.app._session_store().path_for(
+            self.context.session_id,
+            self.context.source_sha256,
+        )
+        restored = load_session_context(destination)
+        self.assertEqual(
+            set(self.context.identities), set(restored.identities)
+        )
+
+    def test_occurrence_retraction_is_refused_for_changed_observations(self):
+        _, prepared = self.prepared_retraction()
+        before = set(self.context.identities)
+
+        with patch(
+            "gui.workflow_app.context_source_sha256", return_value="f" * 64
+        ):
+            with self.assertRaisesRegex(ValueError, "Observațiile s-au schimbat"):
+                self.app._receive_occurrence_retraction(prepared)
+
+        self.assertEqual(before, set(self.context.identities))
+
+    def test_deleting_a_confirmed_individual_leaves_the_group_first(self):
+        review = self.checked_review()
+        self.confirm_identity(self.context)
+
+        frame = review.frames[review.selector.current()]
+        revision = review._current_revision()
+        individual = URIRef(frame.entity_iris_by_source_id["e1"])
+        class_iri = URIRef("https://example.test/eggs#Ou")
+        self.assertTrue(revision.add_type(individual, class_iri))
+        review._render_tree((individual, class_iri))
+        occurrence = frame.occurrence_for_individual(
+            individual, revision.graph
+        )
+        self.assertIsNotNone(object_for_occurrence(self.context, occurrence))
+        self.assertEqual("normal", str(review.leave_group_button.cget("state")))
+
+        with patch(
+            "gui.ontology.window.simpledialog.askstring",
+            side_effect=["test-user", "Individ greșit"],
+        ), patch(
+            "gui.ontology.window.messagebox.askyesno", return_value=True,
+        ) as summary:
+            review._remove_selected_individual()
+
+        self.assertIn("se desface", summary.call_args.args[1])
+        self.assertIsNone(object_for_occurrence(self.context, occurrence))
+        self.assertNotIn((individual, RDF.type, class_iri), revision.graph)
+
+        destination = self.app._session_store().path_for(
+            self.context.session_id,
+            self.context.source_sha256,
+        )
+        restored = load_session_context(destination)
+        self.assertEqual(
+            set(self.context.identities), set(restored.identities)
+        )
+
+        # Anularea readuce individul, dar nu și grupul confirmat.
+        review._undo_edit()
+        self.assertIn((individual, RDF.type, class_iri), revision.graph)
+        self.assertIsNone(object_for_occurrence(self.context, occurrence))
 
     def test_changed_observations_keep_results_out_of_old_context(self):
         self.generate()
