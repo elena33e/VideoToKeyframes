@@ -1,17 +1,16 @@
-"""Ștergerea unui individ din minigraf respectă deciziile de identitate.
+"""Ștergerea unui individ din minigraf ține cont de grupurile confirmate.
 
 Fereastra Tk nu este creată: metodele sunt apelate pe un obiect simulat,
-iar contextul de sesiune este înlocuit prin funcția care citește asocierea.
+iar dialogul de ieșire din grup este înlocuit prin răspunsul lui.
 """
 
 import unittest
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 from rdflib import Graph, RDF, URIRef
 
-from gui.ontology.review import OntologyReview
-from gui.ontology.window import OntologyWindow
+from gui.ontology.review import LEAVE_GROUP_INTRO, OntologyReview
 from ontology_population.revision import GraphRevision
 
 ITEM = URIRef("https://example.test/population#Item")
@@ -21,81 +20,120 @@ RELATION = URIRef("urn:test:related")
 OCCURRENCE = URIRef("urn:test:occurrence")
 
 
-class RemoveSelectedIndividualTest(unittest.TestCase):
-    def make_review(self, get_identity_block, occurrence):
+def fake_review(revision, occurrence_for, leave_confirmed_group):
+    """O revizie cu un singur cadru și individul INDIVIDUAL selectat."""
+    frame = SimpleNamespace(
+        occurrence_for_individual=Mock(side_effect=occurrence_for)
+    )
+    review = SimpleNamespace(
+        frames=[frame],
+        selector=SimpleNamespace(current=lambda: 0),
+        _current_revision=lambda: revision,
+        _selected_individual=lambda: INDIVIDUAL,
+        _leave_confirmed_group=leave_confirmed_group,
+        _render_tree=Mock(),
+    )
+    review._leave_group = MethodType(OntologyReview._leave_group, review)
+    return review
+
+
+class SelectedIndividualTest(unittest.TestCase):
+    """Răspunsul dialogului: None în afara unui grup, True dacă a ieșit."""
+
+    def make_review(self, leave_confirmed_group, occurrence=OCCURRENCE):
         graph = Graph(identifier=URIRef("urn:test:graph"))
         graph.add((INDIVIDUAL, RDF.type, ITEM))
         graph.add((INDIVIDUAL, RELATION, OTHER))
         revision = GraphRevision(graph)
-
-        frame = SimpleNamespace(
-            occurrence_for_individual=Mock(return_value=occurrence)
-        )
-        review = SimpleNamespace(
-            frames=[frame],
-            selector=SimpleNamespace(current=lambda: 0),
-            _current_revision=lambda: revision,
-            _selected_individual=lambda: INDIVIDUAL,
-            _get_identity_block=get_identity_block,
-            _render_tree=Mock(),
+        review = fake_review(
+            revision,
+            lambda _individual, _graph: occurrence,
+            leave_confirmed_group,
         )
         return review, revision
 
     def remove(self, review):
-        with patch("gui.ontology.review.messagebox") as box:
+        with patch("gui.ontology.review.messagebox"):
             OntologyReview._remove_selected_individual(review)
-        return box
 
     def individual_exists(self, revision):
         triples = list(revision.graph.triples((INDIVIDUAL, None, None)))
         return len(triples) > 0
 
     def test_individual_without_source_occurrence_is_removed(self):
-        block = Mock(return_value="blocat")
-        review, revision = self.make_review(block, None)
-
-        box = self.remove(review)
-
-        self.assertFalse(self.individual_exists(revision))
-        block.assert_not_called()
-        box.showinfo.assert_not_called()
-        review._render_tree.assert_called_once()
-
-    def test_occurrence_without_association_is_removed(self):
-        block = Mock(return_value=None)
-        review, revision = self.make_review(block, OCCURRENCE)
+        leave = Mock(return_value=False)
+        review, revision = self.make_review(leave, occurrence=None)
 
         self.remove(review)
 
         self.assertFalse(self.individual_exists(revision))
-        block.assert_called_once_with(OCCURRENCE)
+        leave.assert_not_called()
+        review._render_tree.assert_called_once()
 
-    def test_occurrence_with_association_is_kept_and_reason_shown(self):
-        block = Mock(return_value="motiv")
-        review, revision = self.make_review(block, OCCURRENCE)
+    def test_occurrence_outside_a_confirmed_group_is_removed(self):
+        leave = Mock(return_value=None)
+        review, revision = self.make_review(leave)
 
-        box = self.remove(review)
+        self.remove(review)
+
+        self.assertFalse(self.individual_exists(revision))
+        leave.assert_called_once_with(
+            OCCURRENCE, "individual", LEAVE_GROUP_INTRO,
+        )
+
+    def test_occurrence_that_left_its_group_is_removed(self):
+        review, revision = self.make_review(Mock(return_value=True))
+
+        self.remove(review)
+
+        self.assertFalse(self.individual_exists(revision))
+        review._render_tree.assert_called_once()
+
+    def test_occurrence_that_stays_in_its_group_is_kept(self):
+        review, revision = self.make_review(Mock(return_value=False))
+
+        self.remove(review)
 
         self.assertTrue(self.individual_exists(revision))
         self.assertFalse(revision.can_undo)
-        self.assertEqual("motiv", box.showinfo.call_args.args[1])
         review._render_tree.assert_not_called()
 
-    def test_unreadable_identity_state_blocks_the_removal(self):
-        block = Mock(side_effect=ValueError("stare ilizibilă"))
-        review, revision = self.make_review(block, OCCURRENCE)
-
-        box = self.remove(review)
-
-        self.assertTrue(self.individual_exists(revision))
-        self.assertEqual("stare ilizibilă", box.showinfo.call_args.args[1])
-
     def test_without_callback_the_individual_is_removed(self):
-        review, revision = self.make_review(None, OCCURRENCE)
+        review, revision = self.make_review(None)
 
         self.remove(review)
 
         self.assertFalse(self.individual_exists(revision))
+
+    def test_leaving_the_group_keeps_the_individual(self):
+        leave = Mock(return_value=True)
+        review, revision = self.make_review(leave)
+
+        with patch("gui.ontology.review.messagebox") as box:
+            OntologyReview._leave_selected_group(review)
+
+        leave.assert_called_once_with(OCCURRENCE, "individual", "")
+        box.showinfo.assert_not_called()
+        self.assertTrue(self.individual_exists(revision))
+        self.assertFalse(revision.can_undo)
+
+    def test_leaving_outside_a_group_only_explains_why(self):
+        for label, answer, occurrence in (
+            ("negrupată", None, OCCURRENCE),
+            ("fără apariție", True, None),
+        ):
+            with self.subTest(label=label):
+                review, _ = self.make_review(
+                    Mock(return_value=answer), occurrence,
+                )
+
+                with patch("gui.ontology.review.messagebox") as box:
+                    OntologyReview._leave_selected_group(review)
+
+                self.assertIn(
+                    "nu face parte dintr-un grup confirmat",
+                    box.showinfo.call_args.args[1],
+                )
 
 
 class RemoveWithIsolatedNeighborsTest(unittest.TestCase):
@@ -104,7 +142,13 @@ class RemoveWithIsolatedNeighborsTest(unittest.TestCase):
     NEIGHBOR = URIRef("urn:test:isolated_neighbor")
     THIRD = URIRef("urn:test:third")
 
-    def make_review(self, neighbor_occurrence=None, neighbor_has_other_link=False):
+    def make_review(
+        self,
+        neighbor_occurrence=None,
+        neighbor_has_other_link=False,
+        occurrence=None,
+        leave_confirmed_group=None,
+    ):
         graph = Graph(identifier=URIRef("urn:test:graph"))
         graph.add((INDIVIDUAL, RDF.type, ITEM))
         graph.add((self.NEIGHBOR, RDF.type, ITEM))
@@ -117,19 +161,9 @@ class RemoveWithIsolatedNeighborsTest(unittest.TestCase):
         def occurrence_for(individual, _graph):
             if individual == self.NEIGHBOR:
                 return neighbor_occurrence
-            return None
+            return occurrence
 
-        frame = SimpleNamespace(
-            occurrence_for_individual=Mock(side_effect=occurrence_for)
-        )
-        review = SimpleNamespace(
-            frames=[frame],
-            selector=SimpleNamespace(current=lambda: 0),
-            _current_revision=lambda: revision,
-            _selected_individual=lambda: INDIVIDUAL,
-            _get_identity_block=Mock(return_value=None),
-            _render_tree=Mock(),
-        )
+        review = fake_review(revision, occurrence_for, leave_confirmed_group)
         return review, revision
 
     def remove(self, review, answer):
@@ -191,59 +225,28 @@ class RemoveWithIsolatedNeighborsTest(unittest.TestCase):
         self.assertFalse(self.has_triples(revision, INDIVIDUAL))
         self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
 
-
-class IdentityBlockTest(unittest.TestCase):
-    def make_window(self, context):
-        return SimpleNamespace(
-            get_session_context=None,
-            session_context=context,
+    def test_cancelled_question_does_not_reach_the_confirmed_group(self):
+        leave = Mock(return_value=True)
+        review, revision = self.make_review(
+            occurrence=OCCURRENCE, leave_confirmed_group=leave,
         )
 
-    def test_no_context_means_no_block(self):
-        window = self.make_window(None)
+        self.remove(review, None)
 
-        self.assertIsNone(
-            OntologyWindow._identity_block(window, OCCURRENCE)
+        leave.assert_not_called()
+        self.assertTrue(self.has_triples(revision, INDIVIDUAL))
+
+    def test_staying_in_the_group_keeps_the_neighbor_too(self):
+        review, revision = self.make_review(
+            occurrence=OCCURRENCE,
+            leave_confirmed_group=Mock(return_value=False),
         )
 
-    def test_occurrence_without_tracked_object_is_not_blocked(self):
-        window = self.make_window(object())
+        self.remove(review, True)
 
-        with patch(
-            "gui.ontology.window.object_for_occurrence",
-            return_value=None,
-        ):
-            self.assertIsNone(
-                OntologyWindow._identity_block(window, OCCURRENCE)
-            )
-
-    def test_occurrence_with_tracked_object_is_blocked(self):
-        context = object()
-        window = self.make_window(context)
-
-        with patch(
-            "gui.ontology.window.object_for_occurrence",
-            return_value=URIRef("urn:test:tracked"),
-        ) as reader:
-            reason = OntologyWindow._identity_block(window, OCCURRENCE)
-
-        reader.assert_called_once_with(context, OCCURRENCE)
-        self.assertIn("asociere de identitate", reason)
-
-    def test_current_context_is_read_from_the_callback_when_present(self):
-        current = object()
-        window = SimpleNamespace(
-            get_session_context=lambda: current,
-            session_context=object(),
-        )
-
-        with patch(
-            "gui.ontology.window.object_for_occurrence",
-            return_value=None,
-        ) as reader:
-            OntologyWindow._identity_block(window, OCCURRENCE)
-
-        reader.assert_called_once_with(current, OCCURRENCE)
+        self.assertTrue(self.has_triples(revision, INDIVIDUAL))
+        self.assertTrue(self.has_triples(revision, self.NEIGHBOR))
+        self.assertFalse(revision.can_undo)
 
 
 if __name__ == "__main__":

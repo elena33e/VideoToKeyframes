@@ -4,6 +4,7 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -318,6 +319,46 @@ class ClipGroupsTabTest(unittest.TestCase):
 
         self.assertIs(self.window.clip_proposals, before)
         self.assertIn("o singură apariție", self.window.status.get())
+
+    # --- Apariții dintr-un grup confirmat ------------------------------
+
+    def mark_confirmed(self, *names):
+        """Aparițiile date formează un grup confirmat la momentul propunerii."""
+        members = set()
+        for name in names:
+            members.add(occurrence_iri(name))
+        self.window.clip_proposals = replace(
+            self.window.clip_proposals,
+            confirmed_groups=(frozenset(members),),
+        )
+
+    def test_removing_from_a_confirmed_group_is_refused_at_once(self):
+        self.show_chains(make_chain("a", "b", "c"))
+        self.mark_confirmed("a", "b")
+        self.select("0:0")
+        before = self.window.clip_proposals
+
+        self.window._remove_selected_member()
+
+        self.assertIs(self.window.clip_proposals, before)
+        self.assertEqual(self.window.clip_history, [])
+        self.assertIn(
+            "Scoate din grupul confirmat", self.window.status.get(),
+        )
+
+    def test_moving_from_a_confirmed_group_explains_the_refusal(self):
+        self.show_chains(make_chain("a", "b"), make_chain("c", "d"))
+        self.mark_confirmed("a", "b")
+        self.select("0:0")
+        before = self.window.clip_proposals
+
+        ask = self.move_with("1")
+
+        ask.assert_not_called()
+        self.assertIs(self.window.clip_proposals, before)
+        self.assertIn(
+            "Scoate din grupul confirmat", self.window.status.get(),
+        )
 
     # --- Mută în alt grup ----------------------------------------------
 

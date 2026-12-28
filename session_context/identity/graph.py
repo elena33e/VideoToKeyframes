@@ -135,6 +135,24 @@ def object_for_occurrence(
 
     return _assigned_object(context, occurrence)
 
+def confirmed_groups(
+    context: SessionContext,
+) -> tuple[frozenset[URIRef], ...]:
+    """Aparițiile fiecărui grup confirmat, în ordine stabilă."""
+    members_by_object = {}
+    for occurrence, tracked_iri in context.identities.subject_objects(
+        CTX.associatedObject
+    ):
+        members = members_by_object.setdefault(tracked_iri, set())
+        members.add(occurrence)
+
+    groups = []
+    for tracked_iri in sorted(members_by_object, key=str):
+        members = members_by_object[tracked_iri]
+        groups.append(frozenset(members))
+
+    return tuple(groups)
+
 def tracked_object_id(
     context: SessionContext,
     tracked_iri: URIRef,

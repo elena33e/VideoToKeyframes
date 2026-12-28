@@ -76,6 +76,10 @@ from session_context.identity.resolution.confirmation import (
     PreparedClipMatchConfirmation
 
 )
+from session_context.identity.resolution.retraction import (
+    PreparedOccurrenceRetraction,
+    apply_occurrence_retraction,
+)
 
 STATUS_LABELS = {
     "pending": "Nedescris",
@@ -2292,9 +2296,7 @@ class WorkflowGUI:
             revision.add_listener(self._revision_changed)
 
         if len(context.dataset) != previous_size:
-            self.session_context_dirty = True
-
-            self._autosave_identity_context()
+            self._mark_context_changed()
 
         return context
 
@@ -2325,14 +2327,18 @@ class WorkflowGUI:
             return
 
         self.session_context = context
+        self._mark_context_changed()
+
+    def _mark_context_changed(self) -> None:
+        """Marchează contextul ca modificat și îl salvează automat."""
         self.session_context_dirty = True
         self._autosave_identity_context()
 
-    def _record_identity_decisions(
+    def _receive_clip_match_confirmation(
             self,
-            apply,
-            prepared,
+            prepared: PreparedClipMatchConfirmation,
     ) -> tuple[URIRef, ...]:
+        """Înregistrează deciziile confirmate pentru grupurile clipului."""
         blocker = self._ontology_blocker(required=True)
         if blocker:
             raise ValueError(blocker)
@@ -2344,28 +2350,26 @@ class WorkflowGUI:
         if population is None or source is None:
             raise ValueError("Ontologia sau grafurile populate nu mai sunt disponibile.")
 
-        decisions = apply(
+        decisions = apply_clip_match_confirmation(
             prepared,
             context=context,
             population=population,
             ontology_source=source,
         )
-        self.session_context = context
 
         if decisions:
-            self.session_context_dirty = True
-
-            self._autosave_identity_context()
+            self._mark_context_changed()
 
         return decisions
 
-    def _receive_clip_match_confirmation(
+    def _receive_occurrence_retraction(
             self,
-            prepared: PreparedClipMatchConfirmation,
-    ) -> tuple[URIRef, ...]:
-        return self._record_identity_decisions(
-            apply_clip_match_confirmation, prepared,
-        )
+            prepared: PreparedOccurrenceRetraction,
+    ) -> None:
+        """Scoate o apariție din obiectul ei și salvează contextul."""
+        context = self._current_population_context()
+        apply_occurrence_retraction(context, prepared)
+        self._mark_context_changed()
 
     def _can_open_ontology(self) -> bool:
         return (
@@ -2449,6 +2453,7 @@ class WorkflowGUI:
             engine=self.ontology_engine_var.get(),
             get_population_state=lambda: self.population_state,
             on_clip_match_confirmation=self._receive_clip_match_confirmation,
+            on_occurrence_retraction=self._receive_occurrence_retraction,
         )
 
         if self.ontology_path is not None:

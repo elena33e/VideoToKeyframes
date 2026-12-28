@@ -15,6 +15,7 @@ from gui.ontology.clip_match_result import (
     format_clip_group,
     group_minimums,
     is_ungrouped_row,
+    leave_group_text,
     ordered_members,
     ungrouped_text,
 )
@@ -422,6 +423,25 @@ class UngroupedRowsTest(unittest.TestCase):
         self.assertIn("neselectate (nu se înregistrează): 1", text)
         self.assertIn("negrupate (rămân obiecte separate): 3", text)
         self.assertTrue(text.endswith("Înregistrezi deciziile?"))
+
+    def test_leave_group_text_gives_what_remains_in_the_group(self):
+        with_links = leave_group_text("Ou_02", 3, 1)
+        without_links = leave_group_text("Ou_02", 3, 0)
+
+        self.assertIn("„Ou_02” iese din grupul confirmat", with_links)
+        self.assertIn("rămân în grup: 3", with_links)
+        self.assertIn("Legături noi între ele: 1", with_links)
+        self.assertNotIn("Legături noi", without_links)
+        for text in (with_links, without_links):
+            self.assertIn("nu o va pune înapoi", text)
+            self.assertNotIn("se desface", text)
+            self.assertTrue(text.endswith("Continui?"))
+
+    def test_leave_group_text_says_when_the_group_dissolves(self):
+        text = leave_group_text("Ou_02", 1, 0)
+
+        self.assertIn("se desface", text)
+        self.assertNotIn("rămân în grup", text)
 
     def test_confirmation_text_explains_the_scope_of_separations(self):
         with_separations = confirmation_text(1, 2, 0, 0)

@@ -293,6 +293,29 @@ def confirmation_text(
     lines.append("Înregistrezi deciziile?")
     return "\n".join(lines)
 
+def leave_group_text(
+    label: str,
+    remaining_count: int,
+    link_count: int,
+) -> str:
+    """Ce se schimbă când o apariție iese dintr-un grup confirmat."""
+    lines = [f"„{label}” iese din grupul confirmat.", ""]
+
+    if remaining_count < 2:
+        lines.append("Grupul avea doar două apariții, deci se desface.")
+    else:
+        lines.append(f"Apariții care rămân în grup: {remaining_count}")
+        if link_count > 0:
+            lines.append(f"Legături noi între ele: {link_count}")
+
+    lines.extend([
+        "",
+        "„Anulează ultima modificare” nu o va pune înapoi în grup.",
+        "",
+        "Continui?",
+    ])
+    return "\n".join(lines)
+
 def find_review_frame(
     frames: Iterable[ReviewFrame],
     frame_id: str,

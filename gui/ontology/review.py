@@ -52,6 +52,11 @@ from ontology_population.review import (
 )
 from collections.abc import Callable
 
+LEAVE_GROUP_INTRO = (
+    "Apariția face parte dintr-un grup confirmat. "
+    "Ca să dispară din minigraf, trebuie scoasă întâi din grup."
+)
+
 
 def _local_name(iri: str) -> str:
     name = iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1].rsplit(":", 1)[-1]
@@ -297,26 +302,6 @@ def _reasoning_description(
     return summary, "\n".join(lines), colors.get(state, "firebrick")
 
 
-def _identity_block_reason(
-        get_identity_block: Callable[[URIRef], str | None] | None,
-        frame: ReviewFrame,
-        graph: Graph,
-        individual: URIRef,
-) -> str | None:
-    """Motivul pentru care individul nu poate dispărea din minigraf."""
-    if get_identity_block is None:
-        return None
-
-    occurrence = frame.occurrence_for_individual(individual, graph)
-    if occurrence is None:
-        return None
-
-    try:
-        return get_identity_block(occurrence)
-    except ValueError as exc:
-        # Dacă starea identității nu poate fi citită, nu modificăm minigraful.
-        return str(exc)
-
 def _isolated_without_occurrence(
         frame: ReviewFrame,
         revision: GraphRevision,
@@ -468,12 +453,14 @@ class OntologyReview(ttk.Frame):
             ontology_source: OntologySource | None = None,
             reasoning_cache: ReasoningCache | None = None,
             get_external_busy: Callable[[], bool] | None = None,
-            get_identity_block: Callable[[URIRef], str | None] | None = None,
+            leave_confirmed_group: Callable[
+                                       [URIRef, str, str], bool | None
+                                   ] | None = None,
     ) -> None:
         super().__init__(parent, padding=12)
         self.ontology_source = ontology_source
         self._get_external_busy = get_external_busy
-        self._get_identity_block = get_identity_block
+        self._leave_confirmed_group = leave_confirmed_group
         self.reasoning_cache = (
             reasoning_cache
             if reasoning_cache is not None
@@ -560,6 +547,14 @@ class OntologyReview(ttk.Frame):
             command=self._remove_selected_individual,
         )
         self.remove_individual_button.pack(anchor="w", pady=(6, 0))
+
+        self.leave_group_button = ttk.Button(
+            detail_panel,
+            text="Scoate din grupul confirmat…",
+            state="disabled",
+            command=self._leave_selected_group,
+        )
+        self.leave_group_button.pack(anchor="w", pady=(6, 0))
 
         relations_panel = ttk.Frame(detail_panel)
         relations_panel.pack(fill="both", expand=True, pady=(8, 0))
@@ -900,6 +895,13 @@ class OntologyReview(ttk.Frame):
         if self._selected_individual() is not None:
             individual_state = "normal"
         self.remove_individual_button.configure(state=individual_state)
+
+
+        group_state = "disabled"
+        if self._leave_confirmed_group is not None:
+            group_state = individual_state
+        self.leave_group_button.configure(state=group_state)
+
         can_add_relation = (
             self.ontology_source is not None
             and self._selected_individual() is not None
@@ -936,6 +938,36 @@ class OntologyReview(ttk.Frame):
         selected = self.tree.selection()
         return self.individuals_by_row.get(selected[0]) if selected else None
 
+    def _leave_group(self, individual: URIRef, intro: str = "") -> bool | None:
+        """Scoate apariția individului din grupul confirmat.
+
+        Întoarce None dacă nu este într-un grup confirmat și False dacă
+        a rămas în el.
+        """
+        if self._leave_confirmed_group is None:
+            return None
+
+        frame = self.frames[self.selector.current()]
+        graph = self._current_revision().graph
+        occurrence = frame.occurrence_for_individual(individual, graph)
+        if occurrence is None:
+            return None
+
+        label = _label(graph, individual)
+        return self._leave_confirmed_group(occurrence, label, intro)
+
+    def _leave_selected_group(self) -> None:
+        individual = self._selected_individual()
+        if individual is None:
+            return
+
+        if self._leave_group(individual) is None:
+            messagebox.showinfo(
+                "Scoate din grupul confirmat",
+                "Individul ales nu face parte dintr-un grup confirmat.",
+                parent=self,
+            )
+
     def _remove_selected_individual(self) -> None:
         individual = self._selected_individual()
         if individual is None:
@@ -943,13 +975,6 @@ class OntologyReview(ttk.Frame):
 
         frame = self.frames[self.selector.current()]
         revision = self._current_revision()
-
-        reason = _identity_block_reason(
-            self._get_identity_block, frame, revision.graph, individual
-        )
-        if reason is not None:
-            messagebox.showinfo("Șterge individul", reason, parent=self)
-            return
 
         together_with = ()
         isolated = _isolated_without_occurrence(frame, revision, individual)
@@ -963,6 +988,10 @@ class OntologyReview(ttk.Frame):
                 return
             if answer:
                 together_with = isolated
+
+        # Ieșirea din grup se scrie ultima, după toate întrebările.
+        if self._leave_group(individual, LEAVE_GROUP_INTRO) is False:
+            return
 
         if revision.remove_individual(individual, together_with):
             self._render_tree()
@@ -1086,17 +1115,10 @@ class OntologyReview(ttk.Frame):
             self._render_tree((individual, dialog.result))
 
     def _undo_edit(self) -> None:
-        frame = self.frames[self.selector.current()]
         revision = self._current_revision()
 
         for individual in revision.individuals_lost_by_undo():
-            reason = _identity_block_reason(
-                self._get_identity_block, frame, revision.graph, individual
-            )
-            if reason is not None:
-                messagebox.showinfo(
-                    "Anulează ultima modificare", reason, parent=self
-                )
+            if self._leave_group(individual, LEAVE_GROUP_INTRO) is False:
                 return
 
         selection = self._selected_type()

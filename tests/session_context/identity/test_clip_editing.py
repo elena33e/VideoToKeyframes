@@ -43,13 +43,24 @@ def scored_link(left, right):
     )
 
 
-def make_proposals(groups, separations=(), occurrences=()):
+def make_proposals(
+    groups, separations=(), occurrences=(), confirmed_groups=(),
+):
     return ClipMatchProposals(
         groups=tuple(groups),
         snapshot="snapshot",
         separations=separations,
         occurrences=tuple(occurrences),
+        confirmed_groups=tuple(confirmed_groups),
     )
+
+
+def confirmed(*members):
+    """Un grup confirmat, dat prin aparițiile lui."""
+    iris = set()
+    for member in members:
+        iris.add(member.occurrence_iri)
+    return frozenset(iris)
 
 
 class UngroupedTest(unittest.TestCase):
@@ -412,6 +423,39 @@ class RemoveMemberTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             remove_member(self.proposals, 0, -1)
 
+    def test_two_members_of_a_confirmed_group_are_not_separated(self):
+        proposals = make_proposals(
+            [self.group], confirmed_groups=[confirmed(self.a, self.b)],
+        )
+
+        for position in (0, 1):
+            with self.subTest(position=position):
+                with self.assertRaisesRegex(ValueError, "grup confirmat"):
+                    remove_member(proposals, 0, position)
+
+    def test_an_unconfirmed_member_leaves_the_confirmed_ones(self):
+        proposals = make_proposals(
+            [self.group], confirmed_groups=[confirmed(self.a, self.b)],
+        )
+
+        result = remove_member(proposals, 0, 2)
+
+        self.assertEqual(result.groups[0].members, (self.a, self.b))
+        self.assertEqual(len(result.separations), 2)
+        self.assertEqual(result.confirmed_groups, proposals.confirmed_groups)
+
+    def test_a_member_confirmed_with_others_can_leave_the_group(self):
+        # C este confirmat cu D, care nu apare în grupul propus.
+        d = occurrence("d", "frame-4")
+        proposals = make_proposals(
+            [self.group],
+            confirmed_groups=[confirmed(self.a, self.b), confirmed(self.c, d)],
+        )
+
+        result = remove_member(proposals, 0, 2)
+
+        self.assertEqual(result.groups[0].members, (self.a, self.b))
+
 
 class MoveMemberTest(unittest.TestCase):
     def setUp(self):
@@ -510,6 +554,15 @@ class MoveMemberTest(unittest.TestCase):
             move_member(self.proposals, 2, 0, 1)
         with self.assertRaises(ValueError):
             move_member(self.proposals, 0, 5, 1)
+
+    def test_a_member_is_not_moved_away_from_its_confirmed_group(self):
+        proposals = make_proposals(
+            [self.first, self.second],
+            confirmed_groups=[confirmed(self.a, self.b)],
+        )
+
+        with self.assertRaisesRegex(ValueError, "grup confirmat"):
+            move_member(proposals, 0, 0, 1)
 
 
 class MergeGroupsTest(unittest.TestCase):

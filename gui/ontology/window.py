@@ -52,7 +52,6 @@ from reasoning.cache import ReasoningCache
 from session_context.identity.resolution.reasoning import (
     ClipMatchProposals,
     propose_clip_match_groups,
-    verify_selected_match_groups,
 )
 from session_context.graph import snapshot_session_context
 from session_context.identity.graph import object_for_occurrence
@@ -76,6 +75,7 @@ from gui.ontology.clip_match_result import (
     frame_number,
     format_clip_group,
     is_ungrouped_row,
+    leave_group_text,
     occurrence_label,
     ordered_members,
     ungrouped_text,
@@ -84,6 +84,7 @@ from rdflib import URIRef
 from gui.ontology.group_choice import ask_target_group
 from session_context.identity.resolution.confirmation import (
     PreparedClipMatchConfirmation,
+    check_selected_match_groups,
     prepare_clip_match_confirmation,
 )
 from session_context.identity.resolution.editing import (
@@ -93,6 +94,10 @@ from session_context.identity.resolution.editing import (
     merge_groups,
     move_member,
     remove_member,
+)
+from session_context.identity.resolution.retraction import (
+    PreparedOccurrenceRetraction,
+    prepare_occurrence_retraction,
 )
 
 CLIP_MINIMUM_SCORE = 0.70
@@ -263,6 +268,9 @@ class OntologyWindow(ttk.Frame):
             on_clip_match_confirmation: Callable[
                                             [PreparedClipMatchConfirmation], tuple[URIRef, ...]
                                         ] | None = None,
+            on_occurrence_retraction: Callable[
+                                          [PreparedOccurrenceRetraction], None
+                                      ] | None = None,
 
 
     ) -> None:
@@ -293,6 +301,7 @@ class OntologyWindow(ttk.Frame):
         self.on_population_report = on_population_report
         self.get_population_state = get_population_state
         self.on_clip_match_confirmation = on_clip_match_confirmation
+        self.on_occurrence_retraction = on_occurrence_retraction
         self.generating = False
         self.checking_ontology = False
         self.ontology_selection = None
@@ -951,11 +960,7 @@ class OntologyWindow(ttk.Frame):
             return
 
         try:
-            current_context = (
-                self.get_session_context()
-                if self.get_session_context is not None
-                else self.session_context
-            )
+            current_context = self._current_session_context()
             context_snapshot = (
                 snapshot_session_context(current_context)
                 if current_context is not None
@@ -1185,23 +1190,116 @@ class OntologyWindow(ttk.Frame):
         else:
             self.events.put(("done", None))
 
-    def _identity_block(self, occurrence: URIRef) -> str | None:
-        """Motivul pentru care apariția nu poate fi scoasa din minigraf."""
+    def _current_session_context(self) -> SessionContext | None:
+        """Contextul activ al sesiunii, dacă există."""
         if self.get_session_context is not None:
-            context = self.get_session_context()
-        else:
-            context = self.session_context
+            return self.get_session_context()
+        return self.session_context
 
-        if context is None:
+    def _clip_sources(self) -> tuple[SessionContext, PopulationState]:
+        """O copie a contextului și grafurile populate, pentru un calcul separat."""
+        context = self._current_session_context()
+        population = self.get_population_state()
+        if context is None or population is None:
+            raise ValueError(
+                "Contextul sau grafurile populate nu mai sunt disponibile."
+            )
+        return snapshot_session_context(context), population
+
+    def _ask_author_and_reason(
+            self,
+            title: str,
+            author_prompt: str,
+            reason_prompt: str,
+    ) -> tuple[str, str] | None:
+        """Autorul și motivul unei decizii; None dacă expertul renunță."""
+        author = simpledialog.askstring(title, author_prompt, parent=self)
+        if author is None:
             return None
 
-        if object_for_occurrence(context, occurrence) is None:
+        reason = simpledialog.askstring(title, reason_prompt, parent=self)
+        if reason is None:
             return None
 
-        return (
-            "Apariția are o asociere de identitate; "
-            "nu poate fi scoasă din minigraf."
+        if not author.strip() or not reason.strip():
+            self._set_status("Completează ambele câmpuri.", STATUS_WARNING)
+            return None
+
+        return author, reason
+
+    def _discard_clip_proposals(self) -> None:
+        """Golește propunerile calculate înaintea unei decizii noi."""
+        self._clear_clip_groups()
+        self.tabs.tab(self.clip_tab, state="normal")
+
+    def _leave_confirmed_group(
+            self,
+            occurrence: URIRef,
+            label: str,
+            intro: str = "",
+    ) -> bool | None:
+        """Scoate apariția din grupul confirmat, cu acordul expertului.
+
+        Întoarce None dacă apariția nu este într-un grup confirmat și
+        False dacă expertul renunță sau dacă nu s-a scris nimic.
+        """
+        try:
+            context = self._current_session_context()
+            if (
+                    context is None
+                    or object_for_occurrence(context, occurrence) is None
+            ):
+                return None
+        except ValueError as exc:
+            message = f"Grupul confirmat nu poate fi citit. {exc}"
+            self._set_status(message, STATUS_ERROR)
+            return False
+
+        if self.generating or self.checking_ontology:
+            self._set_status(BUSY_MESSAGE, STATUS_WARNING)
+            return False
+
+        title = "Scoate din grupul confirmat"
+        author_prompt = "Autorul modificării"
+        if intro:
+            author_prompt = f"{intro}\n\n{author_prompt}"
+
+        answer = self._ask_author_and_reason(title, author_prompt, "Motivul")
+        if answer is None:
+            return False
+        author, reason = answer
+
+        try:
+            if self.on_occurrence_retraction is None:
+                raise ValueError("Contextul activ nu este disponibil.")
+
+            prepared = prepare_occurrence_retraction(
+                context,
+                occurrence,
+                decided_by=author,
+                justification=reason,
+            )
+            summary = leave_group_text(
+                label,
+                len(prepared.remaining),
+                len(prepared.reconnections),
+            )
+            if not messagebox.askyesno(title, summary, parent=self):
+                return False
+
+            self.on_occurrence_retraction(prepared)
+        except Exception as exc:
+            message = f"Apariția nu a fost scoasă din grup. {exc}"
+            self._set_status(message, STATUS_ERROR)
+            return False
+
+        self._discard_clip_proposals()
+        self._set_status(
+            f"„{label}” a ieșit din grupul confirmat. "
+            "Propune din nou grupurile.",
+            STATUS_SUCCESS,
         )
+        return True
 
 
     def _record_report(
@@ -1307,17 +1405,7 @@ class OntologyWindow(ttk.Frame):
             return
 
         try:
-            context = (
-                self.get_session_context()
-                if self.get_session_context is not None
-                else self.session_context
-            )
-            population = self.get_population_state()
-            if context is None or population is None:
-                raise ValueError(
-                    "Contextul sau grafurile populate nu mai sunt disponibile."
-                )
-            snapshot = snapshot_session_context(context)
+            snapshot, population = self._clip_sources()
         except Exception as exc:
             self._set_status(str(exc), STATUS_ERROR)
             return
@@ -1910,39 +1998,17 @@ class OntologyWindow(ttk.Frame):
 
         actor = justification = ""
         if confirm:
-            actor = simpledialog.askstring(
-                "Confirmă grupurile", "Autorul deciziilor", parent=self,
-            )
-            if actor is None:
-                return
-
-            justification = simpledialog.askstring(
+            answer = self._ask_author_and_reason(
                 "Confirmă grupurile",
+                "Autorul deciziilor",
                 f"Justificarea pentru cele {len(groups)} grupuri selectate",
-                parent=self,
             )
-            if justification is None:
+            if answer is None:
                 return
-
-            if not actor.strip() or not justification.strip():
-                self._set_status(
-                    "Completează autorul și justificarea deciziei.",
-                    STATUS_WARNING,
-                )
-                return
+            actor, justification = answer
 
         try:
-            context = (
-                self.get_session_context()
-                if self.get_session_context is not None
-                else self.session_context
-            )
-            population = self.get_population_state()
-            if context is None or population is None:
-                raise ValueError(
-                    "Contextul sau grafurile populate nu mai sunt disponibile."
-                )
-            snapshot = snapshot_session_context(context)
+            snapshot, population = self._clip_sources()
         except Exception as exc:
             self._set_status(str(exc), STATUS_ERROR)
             return
@@ -1974,7 +2040,7 @@ class OntologyWindow(ttk.Frame):
                     )
                     event = ("clip_confirmation_ready", prepared)
                 else:
-                    check = verify_selected_match_groups(
+                    check = check_selected_match_groups(
                         proposals, groups, **inputs,
                     )
                     event = ("clip_selection_done", check)
@@ -2022,8 +2088,7 @@ class OntologyWindow(ttk.Frame):
             return "Asocierile selectate erau deja înregistrate.", None
 
         # Deciziile schimbă sesiunea, deci propunerile curente nu mai sunt valabile.
-        self._clear_clip_groups()
-        self.tabs.tab(self.clip_tab, state="normal")
+        self._discard_clip_proposals()
         message = (
             f"Decizii înregistrate în contextul sesiunii · {len(decisions)}. "
             "Regenerează propunerile."
@@ -2101,7 +2166,7 @@ class OntologyWindow(ttk.Frame):
                     get_external_busy=lambda: (
                             self.generating or self.checking_ontology
                     ),
-                    get_identity_block=self._identity_block,
+                    leave_confirmed_group=self._leave_confirmed_group,
                 )
                 self.review.reasoner.set(engine)
                 self.review.pack(fill="both", expand=True)
