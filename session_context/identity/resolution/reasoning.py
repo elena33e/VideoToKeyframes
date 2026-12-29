@@ -13,7 +13,6 @@ from reasoning.cache import ReasoningCache
 from reasoning.identity import (
     IdentityGraphCheck,
     combine_identity_graphs,
-    verify_identity_baseline,
     verify_identity_pairs,
 )
 from session_context.models import SessionContext
@@ -176,11 +175,6 @@ def verify_selected_match_groups(
 
     baseline = combine_identity_graphs((abox.graph,))
     _include_existing_decisions(baseline, context, abox.bindings)
-    baseline_check = verify_identity_baseline(
-        ontology_source, baseline, cache=cache, engine=engine,
-    )
-    if baseline_check.status != "consistent":
-        return baseline_check
 
     pairs = (
         (link.candidate.left.individual_iri, link.candidate.right.individual_iri)

@@ -54,10 +54,6 @@ class TypeRelationReport:
     warnings: tuple[str, ...]
     relations_version: str = RELATIONS_VERSION
 
-    @property
-    def same_iri(self) -> bool:
-        return self.left_iri == self.right_iri
-
 
 class ClassRelationIndex:
     """Examinează relații între clasele numite recunoscute de catalog.

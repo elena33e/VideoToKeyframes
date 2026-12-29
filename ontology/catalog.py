@@ -174,6 +174,7 @@ def load_ontology_with_source(
     *,
     rdf_format: str | None = None,
     include_individuals: bool = True,
+    refresh_imports: bool = False,
 ) -> tuple[OntologySource, OntologyCatalog]:
     """Citește sursa o dată și construiește catalogul."""
     source = Path(path).expanduser().resolve()
@@ -192,6 +193,7 @@ def load_ontology_with_source(
     loaded = load_ontology_source(
         source,
         rdf_format=selected_format,
+        refresh_imports=refresh_imports,
     )
     catalog = build_ontology_catalog(
         loaded,

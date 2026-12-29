@@ -64,6 +64,7 @@ from ontology_population.population_graphs import (
 from ontology.context import build_context_from_source
 from gui.ontology.window import OntologyWindow, ontology_description
 from reasoning.cache import ReasoningCache
+from reasoning.store import OntologyCheckStore
 from reasoning.service import ENGINES
 from ontology_population.review import ReviewFrame
 from ontology_population.revision import GraphRevision
@@ -157,7 +158,7 @@ class WorkflowGUI:
         )
         self.ontology_source = None
         self.ontology_check = None
-        self.reasoning_cache = ReasoningCache()
+        self.reasoning_cache = ReasoningCache(store=OntologyCheckStore())
         self.ontology_engine_var = tk.StringVar(value="hermit")
         self.use_ontology_var = tk.BooleanVar(value=False)
         self.namespace_var = tk.StringVar()
@@ -848,6 +849,7 @@ class WorkflowGUI:
         source, catalog = load_ontology_with_source(
             path,
             rdf_format=rdf_format,
+            refresh_imports=force,
         )
         check = self.reasoning_cache.verify_ontology(
             source,

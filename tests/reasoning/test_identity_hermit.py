@@ -68,8 +68,7 @@ class IdentityHermiTTest(unittest.TestCase):
         axioms,
         expected,
         *,
-        baseline_status="consistent",
-        hypothesis_status="consistent",
+        graph_status="consistent",
     ):
         path = self.folder / "ontology.ttl"
         path.write_text(_BASE + axioms, encoding="utf-8")
@@ -93,26 +92,18 @@ class IdentityHermiTTest(unittest.TestCase):
             engine="hermit",
         )
         details = json.dumps(
-            result,
+            {"error": result.error, "report": result.report},
             ensure_ascii=False,
             indent=2,
         )
 
-        self.assertEqual(
-            expected,
-            result["status"],
-            details,
-        )
+        self.assertEqual(expected, result.status, details)
 
-        baseline = result["baseline_check"]
-        self.assertIsNotNone(baseline, details)
-        self.assertEqual(
-            baseline_status,
-            baseline["status"],
-            details,
-        )
+        report = result.report
+        self.assertIsNotNone(report, details)
+        self.assertEqual(graph_status, report["status"], details)
 
-        reference = baseline["reference"]
+        reference = report["reference"]
         self.assertEqual(
             "consistent",
             reference["status"],
@@ -124,17 +115,10 @@ class IdentityHermiTTest(unittest.TestCase):
             details,
         )
 
-        hypothesis = result["hypothesis_check"]
-
-        if hypothesis_status is None:
-            self.assertIsNone(hypothesis, details)
-        else:
-            self.assertIsNotNone(hypothesis, details)
-            self.assertEqual(
-                hypothesis_status,
-                hypothesis["status"],
-                details,
-            )
+        # Inferențele se calculează doar pentru ontologie.
+        self.assertIsNotNone(reference["inferred_triples"], details)
+        candidate = report["candidate"]
+        self.assertIsNone(candidate["inferred_triples"], details)
 
         self.assertEqual(
             before,
@@ -146,15 +130,7 @@ class IdentityHermiTTest(unittest.TestCase):
             details,
         )
 
-        runs = [reference, baseline.get("candidate")]
-
-        if hypothesis is not None:
-            runs.append(hypothesis.get("candidate"))
-
-        for run in runs:
-            if run is None:
-                continue
-
+        for run in (reference, candidate):
             self.assertEqual(
                 "hermit",
                 run["engine"],
@@ -233,7 +209,7 @@ ex:RightChild a owl:Class ;
         self.check_hypothesis(
             axioms,
             "incompatible",
-            hypothesis_status="inconsistent",
+            graph_status="inconsistent",
         )
 
     def test_identity_conflicts_with_inherited_max_cardinality(self):
@@ -249,10 +225,10 @@ ex:RightChild a owl:Class ;
         self.check_hypothesis(
             _MAX_ONE,
             "incompatible",
-            hypothesis_status="inconsistent",
+            graph_status="inconsistent",
         )
 
-    def test_inconsistent_baseline_stops_identity_check(self):
+    def test_existing_contradiction_is_not_blamed_on_the_identity(self):
         self.add_distinct_values()
 
         self.left.add(
@@ -265,6 +241,5 @@ ex:RightChild a owl:Class ;
         self.check_hypothesis(
             _MAX_ONE,
             "baseline_inconsistent",
-            baseline_status="inconsistent",
-            hypothesis_status=None,
+            graph_status="inconsistent",
         )

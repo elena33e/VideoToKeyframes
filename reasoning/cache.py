@@ -3,6 +3,7 @@
 import os
 from collections import OrderedDict
 from copy import deepcopy
+from hashlib import sha256
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
@@ -14,11 +15,13 @@ from rdflib import Graph
 from ontology.loader import graph_sha256
 from ontology.reader import OntologySource
 from .service import ENGINES, verify_candidate
+from .store import OntologyCheckStore
 from . import service
 
-def _runtime_signature() -> tuple:
+
+def _engine_versions() -> tuple:
+    """Versiunile care pot schimba răspunsul unui motor."""
     owlready = import_module("owlready2")
-    backend = import_module("owlready2.reasoning")
     executable = str(owlready.JAVA_EXE)
     resolved = which(executable) or executable
 
@@ -29,11 +32,15 @@ def _runtime_signature() -> tuple:
     except OSError:
         java_identity = (resolved, None, None)
 
+    return version("owlready2"), java_identity
+
+
+def _runtime_signature() -> tuple:
+    backend = import_module("owlready2.reasoning")
+
     return (
         "reasoning-cache-v1",
-        version("owlready2"),
-        executable,
-        java_identity,
+        _engine_versions(),
         getattr(backend, "JAVA_MEMORY", None),
         tuple(
             (name, os.environ.get(name))
@@ -65,20 +72,33 @@ def _reference_key(source: OntologySource, engine: str) -> tuple:
         _runtime_signature(),
     )
 
+def _stored_key(source: OntologySource, engine: str) -> str:
+    """Cheia de pe disc; nu depinde de cale sau de variabilele de mediu."""
+    parts = (
+        "ontology-check-v1",
+        source.source_sha256,
+        source.closure_sha256,
+        engine,
+        _engine_versions(),
+    )
+    return sha256(repr(parts).encode("utf-8")).hexdigest()
+
+
 class ReasoningCache:
-    def __init__(self, max_entries: int = 32) -> None:
+    def __init__(
+        self,
+        max_entries: int = 32,
+        *,
+        store: OntologyCheckStore | None = None,
+    ) -> None:
         if type(max_entries) is not int or max_entries < 1:
             raise ValueError("max_entries trebuie să fie un întreg pozitiv.")
 
         self._max_entries = max_entries
+        self._store = store
         self._references: OrderedDict[tuple, dict] = OrderedDict()
         self._checks: OrderedDict[tuple, dict] = OrderedDict()
         self._lock = Lock()
-
-    def clear(self) -> None:
-        with self._lock:
-            self._references.clear()
-            self._checks.clear()
 
     def _remember(
         self,
@@ -112,13 +132,21 @@ class ReasoningCache:
         force: bool = False,
     ) -> tuple[dict, bool]:
         """Obține referința; apelantul deține deja self._lock."""
+        stored_key = None
+        if self._store is not None:
+            stored_key = _stored_key(source, engine)
+
         if force:
             self._invalidate_reference_locked(reference_key)
+            if self._store is not None:
+                self._store.remove(stored_key)
 
         reference = self._references.get(reference_key)
+        if reference is None and self._store is not None:
+            reference = self._store.load(stored_key)
 
         if reference is not None:
-            self._references.move_to_end(reference_key)
+            self._remember(self._references, reference_key, reference)
             return reference, True
 
         reference = service.run_reasoner(source, engine=engine)
@@ -129,6 +157,8 @@ class ReasoningCache:
                 reference_key,
                 reference,
             )
+            if self._store is not None:
+                self._store.save(stored_key, reference)
 
         return reference, False
 

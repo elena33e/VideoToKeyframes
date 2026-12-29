@@ -13,7 +13,9 @@ from rdflib import Graph
 
 from gui.workflow_app import WorkflowGUI
 from ontology.catalog import load_ontology_with_source
+from ontology.loader import load_ontology_source
 from ontology.context import build_ontology_context_with_source
+from reasoning.store import OntologyCheckStore
 from workflow.models import WorkflowSession
 
 import httpx
@@ -53,6 +55,21 @@ class WorkflowGUITest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name)
+        # Cache-ul testului dispare odată cu folderul lui temporar.
+        cache_patch = patch.dict(
+            load_ontology_source.__kwdefaults__,
+            {"cache_dir": self.folder / "cache"},
+        )
+        cache_patch.start()
+        self.addCleanup(cache_patch.stop)
+        # La fel pentru rezultatele verificării, simulate în teste.
+        self.checks_folder = self.folder / "checks"
+        checks_patch = patch.dict(
+            OntologyCheckStore.__init__.__kwdefaults__,
+            {"directory": self.checks_folder},
+        )
+        checks_patch.start()
+        self.addCleanup(checks_patch.stop)
         self.paths = []
         for index in range(2):
             path = self.folder / f"frame{index}.png"
@@ -210,6 +227,7 @@ class WorkflowGUITest(unittest.TestCase):
         engine,
         expected=None,
         candidate_sha256=None,
+        consistency_only=False,
     ):
         status = self.reference_status
         return {
@@ -757,6 +775,30 @@ class WorkflowGUITest(unittest.TestCase):
             "nu a furnizat justificări detaliate",
             details,
         )
+
+    def test_reload_reads_the_imports_and_verifies_again(self):
+        operations = (
+            (lambda: self.app._load_ontology_path(self.ontology), False),
+            (self.app._reload_ontology, True),
+        )
+        for operation, from_scratch in operations:
+            with self.subTest(from_scratch=from_scratch):
+                self.ontology_reasoner.reset_mock()
+
+                with patch.object(self.app, "_launch") as launch:
+                    operation()
+                with patch(
+                    "gui.workflow_app.load_ontology_with_source",
+                    wraps=load_ontology_with_source,
+                ) as load:
+                    self.finish_ontology_load(launch)
+
+                self.assertEqual(
+                    from_scratch, load.call_args.kwargs["refresh_imports"],
+                )
+                self.ontology_reasoner.assert_called_once()
+                stored = list(self.checks_folder.glob("*.json"))
+                self.assertEqual(1, len(stored))
 
     def test_inconsistent_or_failed_check_blocks_ontology_flow(self):
         self.prepare_identity_session()

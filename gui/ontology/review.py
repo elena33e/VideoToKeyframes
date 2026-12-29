@@ -296,7 +296,12 @@ def _reasoning_description(
                 lines.extend(["", "Bibliotecile motorului nu sunt compatibile cu versiunea Java configurată."])
             lines.extend(["", "Detalii eroare:", message])
     inferences = check.get("additional_inferences") or []
-    if candidate.get("status") == "consistent":
+    if (
+            candidate.get("status") == "consistent"
+            and candidate.get("inferred_triples") is None
+    ):
+        lines.extend(["", "S-a verificat doar consistența, fără inferențe."])
+    elif candidate.get("status") == "consistent":
         lines.extend(["", f"Concluzii suplimentare față de referință: {len(inferences)}"])
         lines.extend(
             f"• {item['subject']} {item['predicate']} {item['object']}"

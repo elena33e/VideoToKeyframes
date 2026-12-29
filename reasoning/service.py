@@ -11,23 +11,11 @@ import subprocess
 from rdflib import BNode, Graph, OWL, RDF
 
 from ontology.reader import OntologySource
-from ontology.loader import graph_sha256
+from ontology.loader import append_graph, graph_sha256
+from .engines import REASONERS
 
 
-ENGINES = ("hermit", "pellet")
-
-
-def append_graph(destination: Graph, source: Graph) -> None:
-    # Blank nodes din documente diferite trebuie să rămână distincte.
-    blank_nodes = {}
-
-    for triple in source:
-        destination.add(tuple(
-            blank_nodes.setdefault(term, BNode())
-            if isinstance(term, BNode)
-            else term
-            for term in triple
-        ))
+ENGINES = tuple(REASONERS)
 
 
 def _prepare_input(
@@ -82,11 +70,13 @@ def run_reasoner(
     engine: str,
     expected: Graph | None = None,
     candidate_sha256: str | None = None,
+    consistency_only: bool = False,
 ) -> dict:
     """Rulează un motor într-un World nou, fără modificarea intrărilor."""
     if engine not in ENGINES:
         raise ValueError(f"Motor necunoscut: {engine}")
 
+    reasoner = REASONERS[engine]
     started = perf_counter()
     world = None
     stage = "prepare_input"
@@ -108,7 +98,6 @@ def run_reasoner(
             else None
         ),
         "candidate_sha256": None,
-        "input_sha256": None,
         "imports": list(source.imports_manifest),
         "environment": None,
         "status": "error",
@@ -129,7 +118,6 @@ def run_reasoner(
             )
 
         graph = _prepare_input(source, candidate)
-        result["input_sha256"] = graph_sha256(graph)
 
         stage = "environment"
         owlready = import_module("owlready2")
@@ -148,6 +136,16 @@ def run_reasoner(
             "java_version": (java.stdout + java.stderr).strip(),
         }
 
+        if consistency_only:
+            stage = "reasoning"
+            answer = reasoner.check_consistency(owlready, graph)
+            result["consistent"] = answer.consistent
+            result["status"] = (
+                "consistent" if answer.consistent else "inconsistent"
+            )
+            result["inconsistency_message"] = answer.reason
+            return result
+
         stage = "load"
         world = owlready.World()
         payload = graph.serialize(format="xml", encoding="utf-8")
@@ -164,19 +162,7 @@ def run_reasoner(
         stage = "reasoning"
         try:
             with inference_ontology:
-                if engine == "hermit":
-                    owlready.sync_reasoner(
-                        world,
-                        infer_property_values=True,
-                        debug=0,
-                    )
-                else:
-                    owlready.sync_reasoner_pellet(
-                        world,
-                        infer_property_values=True,
-                        infer_data_property_values=True,
-                        debug=0,
-                    )
+                reasoner.classify(owlready, world)
 
         except owlready.OwlReadyInconsistentOntologyError as exc:
             result["inconsistency_message"] = str(exc)
@@ -329,6 +315,7 @@ def verify_candidate(
         candidate,
         engine=engine,
         candidate_sha256=fingerprint,
+        consistency_only=True,
     )
     check["candidate"] = result
     check["status"] = result["status"]

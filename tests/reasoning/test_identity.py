@@ -51,6 +51,7 @@ class IdentityReasoningTest(unittest.TestCase):
         engine,
         expected=None,
         candidate_sha256=None,
+        consistency_only=False,
     ):
         if candidate is None:
             status = self.reference_status
@@ -94,99 +95,120 @@ class IdentityReasoningTest(unittest.TestCase):
             cache=self.cache,
         )
 
-    def test_compatible_hypothesis_preserves_input_graphs(self):
+    def checked_graphs(self):
+        """Grafurile trimise la reasoner, în ordine, fără ontologia singură."""
+        graphs = []
+        for call in self.reasoner.call_args_list:
+            if len(call.args) > 1:
+                graphs.append(call.args[1])
+        return graphs
+
+    def assert_checked(self, *expected):
+        """True: graful cu ipoteza; False: graful comun fără ea."""
+        found = []
+        for graph in self.checked_graphs():
+            found.append((EX.a, OWL.sameAs, EX.b) in graph)
+        self.assertEqual(list(expected), found)
+
+    def test_only_the_ontology_is_fully_classified(self):
+        self.hypothesis_status = "inconsistent"
+
+        self.check_hypothesis()
+
+        modes = []
+        for call in self.reasoner.call_args_list:
+            candidate = call.args[1] if len(call.args) > 1 else None
+            consistency_only = call.kwargs.get("consistency_only", False)
+            modes.append((candidate is not None, consistency_only))
+
+        # Ontologia o dată, apoi ipoteza și graful comun.
+        self.assertEqual(
+            [(False, False), (True, True), (True, True)], modes,
+        )
+
+    def test_compatible_hypothesis_is_checked_once(self):
         previous = (set(self.left), set(self.right))
 
         result = self.check_hypothesis()
 
-        self.assertEqual("compatible", result["status"])
-        self.assertEqual("same_object", result["hypothesis"])
+        self.assertEqual("compatible", result.status)
+        self.assert_checked(True)
         self.assertEqual(
             previous,
             (set(self.left), set(self.right)),
         )
 
-        candidates = [
-            call.args[1]
-            for call in self.reasoner.call_args_list
-            if len(call.args) > 1
-        ]
-
-        self.assertEqual(2, len(candidates))
-        self.assertNotIn(
-            (EX.a, OWL.sameAs, EX.b),
-            candidates[0],
-        )
-        self.assertIn(
-            (EX.a, OWL.sameAs, EX.b),
-            candidates[1],
-        )
-
-    def test_inconsistent_hypothesis_is_reported(self):
+    def test_contradiction_caused_by_the_identity_is_incompatible(self):
         self.hypothesis_status = "inconsistent"
 
         result = self.check_hypothesis()
 
-        self.assertEqual("incompatible", result["status"])
-        self.assertEqual(
-            "consistent",
-            result["baseline_check"]["status"],
-        )
-        self.assertEqual(
-            "inconsistent",
-            result["hypothesis_check"]["status"],
-        )
+        self.assertEqual("incompatible", result.status)
+        self.assertEqual("inconsistent", result.report["status"])
+        self.assert_checked(True, False)
 
-    def test_inconsistent_baseline_stops_before_hypothesis(self):
+    def test_existing_contradiction_is_not_blamed_on_the_identity(self):
+        self.hypothesis_status = "inconsistent"
         self.baseline_status = "inconsistent"
 
         result = self.check_hypothesis()
 
-        self.assertEqual(
-            "baseline_inconsistent",
-            result["status"],
-        )
-        self.assertIsNone(result["hypothesis_check"])
-        self.assertEqual(2, self.reasoner.call_count)
+        self.assertEqual("baseline_inconsistent", result.status)
+        self.assert_checked(True, False)
+
+    def test_inconsistent_ontology_stops_before_any_graph(self):
+        self.reference_status = "inconsistent"
+
+        result = self.check_hypothesis()
+
+        self.assertEqual("baseline_inconsistent", result.status)
+        self.assert_checked()
 
     def test_technical_error_is_not_an_identity_conflict(self):
+        self.hypothesis_status = "error"
+
+        result = self.check_hypothesis()
+
+        self.assertEqual("error", result.status)
+        self.assert_checked(True)
+
+    def test_error_in_the_common_graph_leaves_the_cause_unknown(self):
+        self.hypothesis_status = "inconsistent"
         self.baseline_status = "error"
 
         result = self.check_hypothesis()
 
-        self.assertEqual("error", result["status"])
-        self.assertIsNone(result["hypothesis_check"])
+        self.assertEqual("error", result.status)
+        self.assert_checked(True, False)
 
     def test_repeated_check_reuses_existing_cache(self):
-        first = self.check_hypothesis()
-        calls = self.reasoner.call_count
+        # Ontologia și ipoteza; la o contradicție, și graful comun.
+        for hypothesis_status, expected_calls in (
+            ("consistent", 2),
+            ("inconsistent", 3),
+        ):
+            with self.subTest(hypothesis=hypothesis_status):
+                self.cache = ReasoningCache()
+                self.reasoner.reset_mock()
+                self.hypothesis_status = hypothesis_status
 
-        second = self.check_hypothesis()
+                first = self.check_hypothesis()
+                calls = self.reasoner.call_count
+                second = self.check_hypothesis()
 
-        self.assertEqual(3, calls)
-        self.assertEqual(calls, self.reasoner.call_count)
-        self.assertEqual(first["status"], second["status"])
-        self.assertTrue(
-            second["baseline_check"]["reused"]
-        )
-        self.assertTrue(
-            second["hypothesis_check"]["reused"]
-        )
+                self.assertEqual(expected_calls, calls)
+                self.assertEqual(calls, self.reasoner.call_count)
+                self.assertEqual(first.status, second.status)
+                self.assertTrue(second.report["reused"])
 
     def test_unexpected_error_retains_its_stage(self):
         self.reasoner.side_effect = RuntimeError("Simulare")
 
         result = self.check_hypothesis()
 
-        self.assertEqual("error", result["status"])
-        self.assertEqual(
-            "baseline",
-            result["error"]["stage"],
-        )
-        self.assertEqual(
-            "RuntimeError",
-            result["error"]["type"],
-        )
+        self.assertEqual("error", result.status)
+        self.assertEqual("hypothesis", result.error["stage"])
+        self.assertEqual("RuntimeError", result.error["type"])
 
     def test_blank_nodes_from_different_graphs_remain_distinct(self):
         left = Graph()

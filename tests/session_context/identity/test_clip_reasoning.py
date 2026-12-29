@@ -317,7 +317,8 @@ class ClipReasoningTest(unittest.TestCase):
 
     # --- verificare ----------------------------------------------------
 
-    def test_existing_decisions_enter_the_baseline(self):
+    def test_existing_decisions_enter_both_graphs(self):
+        self.make_selection_incompatible()
         tracked = TrackedObject(session_id=self.context.session_id)
         self.record_decision(self.a, self.c, "same_object", tracked)
         self.record_decision(self.a, self.b, "unresolved")
@@ -327,9 +328,9 @@ class ClipReasoningTest(unittest.TestCase):
 
         check = self.verify(proposals, group)
 
-        baseline = self.cache.verify.call_args_list[0].args[1]
-        checked = self.cache.verify.call_args_list[1].args[1]
-        self.assertEqual("compatible", check.status)
+        checked = self.cache.verify.call_args_list[0].args[1]
+        baseline = self.cache.verify.call_args_list[1].args[1]
+        self.assertEqual("incompatible", check.status)
         self.assertEqual(
             1, len(list(baseline.triples((None, OWL.sameAs, None)))),
         )
@@ -337,30 +338,33 @@ class ClipReasoningTest(unittest.TestCase):
         self.assertEqual(1, len(set(checked) - set(baseline)))
         self.assertEqual(before, self.stored_quads())
 
-    def test_baseline_and_engine_failures_have_distinct_statuses(self):
+    def test_common_graph_is_checked_only_after_a_contradiction(self):
         group = self.group_of(self.link(self.a, self.b, 0.9))
         proposals = self.proposals_for(group)
 
-        for status, expected in (
-            ("inconsistent", "baseline_inconsistent"),
-            ("error", "error"),
-        ):
-            with self.subTest(status=status):
+        # Răspunsurile reasonerului: întâi cu grupul, apoi graful comun.
+        cases = (
+            (("consistent",), "compatible"),
+            (("inconsistent", "consistent"), "incompatible"),
+            (("inconsistent", "inconsistent"), "baseline_inconsistent"),
+            (("reference_inconsistent",), "baseline_inconsistent"),
+            (("error",), "error"),
+            (("inconsistent", "error"), "error"),
+        )
+        for answers, expected in cases:
+            with self.subTest(answers=answers):
+                reports = []
+                for answer in answers:
+                    reports.append({"status": answer})
                 self.cache.reset_mock()
-                self.cache.verify.return_value = {"status": status}
+                self.cache.verify.side_effect = reports
 
                 check = self.verify(proposals, group)
 
                 self.assertEqual(expected, check.status)
-                self.cache.verify.assert_called_once()
-
-        self.cache.reset_mock()
-        self.cache.verify.return_value = None
-        self.cache.verify.side_effect = [
-            {"status": "consistent"},
-            {"status": "error"},
-        ]
-        self.assertEqual("error", self.verify(proposals, group).status)
+                self.assertEqual(
+                    len(answers), self.cache.verify.call_count,
+                )
 
     def test_selection_must_come_from_the_current_proposals(self):
         group = self.group_of(self.link(self.a, self.b, 0.9))
@@ -517,10 +521,10 @@ class ClipReasoningTest(unittest.TestCase):
             )
 
     def make_selection_incompatible(self):
-        """HermiT acceptă baza și respinge grupurile selectate."""
+        """HermiT respinge grupurile selectate și acceptă graful comun."""
         self.cache.verify.side_effect = [
-            {"status": "consistent"},
             {"status": "inconsistent"},
+            {"status": "consistent"},
         ]
 
     def test_incompatible_selection_stages_nothing(self):
