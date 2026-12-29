@@ -427,8 +427,8 @@ class UngroupedRowsTest(unittest.TestCase):
         self.assertTrue(text.endswith("Înregistrezi deciziile?"))
 
     def test_leave_group_text_gives_what_remains_in_the_group(self):
-        with_links = leave_group_text("Ou_02", 3, 1)
-        without_links = leave_group_text("Ou_02", 3, 0)
+        with_links = leave_group_text("Ou_02", 3, 1, False)
+        without_links = leave_group_text("Ou_02", 3, 0, False)
 
         self.assertIn("„Ou_02” iese din grupul confirmat", with_links)
         self.assertIn("rămân în grup: 3", with_links)
@@ -440,10 +440,18 @@ class UngroupedRowsTest(unittest.TestCase):
             self.assertTrue(text.endswith("Continui?"))
 
     def test_leave_group_text_says_when_the_group_dissolves(self):
-        text = leave_group_text("Ou_02", 1, 0)
+        text = leave_group_text("Ou_02", 1, 0, False)
 
         self.assertIn("se desface", text)
         self.assertNotIn("rămân în grup", text)
+
+    def test_leave_group_text_explains_both_answers(self):
+        text = leave_group_text("Ou_02", 3, 0, True)
+
+        self.assertIn("O separi și de aparițiile rămase?", text)
+        self.assertIn("Da: iese și nu mai este propusă", text)
+        self.assertIn("Nu: doar iese", text)
+        self.assertNotIn("Continui?", text)
 
     def test_separated_group_text_follows_the_order_of_the_frames(self):
         context = make_context([self.left, self.right])

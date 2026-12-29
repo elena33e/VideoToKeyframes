@@ -398,6 +398,62 @@ class PopulationContextGUITest(unittest.TestCase):
         self.confirm_identity(self.context)
         self.assertIsNotNone(object_for_occurrence(self.context, occurrence))
 
+    def test_the_review_opens_at_the_requested_individual(self):
+        review = self.checked_review()
+        last = len(review.frames) - 1
+        self.assertGreater(last, 0)
+        review.selector.current(last)
+        individual, _, _ = self.select_source_individual(review)
+        frame_id = review.frames[last].frame_id
+        review.selector.current(0)
+        review._show_frame()
+        self.assertIsNone(review._selected_individual())
+
+        self.assertTrue(review.select_individual(frame_id, individual))
+
+        self.assertEqual(last, review.selector.current())
+        self.assertEqual(individual, review._selected_individual())
+        self.assertEqual(
+            "normal", str(review.leave_group_button.cget("state")),
+        )
+
+        # Fără individ în graf, cadrul afișat nu se schimbă.
+        missing = URIRef("urn:test:missing")
+        first_id = review.frames[0].frame_id
+        self.assertFalse(review.select_individual(first_id, missing))
+        self.assertFalse(review.select_individual("necunoscut", individual))
+        self.assertEqual(last, review.selector.current())
+
+    def test_leaving_with_separation_is_saved_and_blocks_the_group(self):
+        review = self.checked_review()
+        self.confirm_identity(self.context)
+        _, _, occurrence = self.select_source_individual(review)
+
+        with patch(
+            "gui.ontology.window.simpledialog.askstring",
+            side_effect=["test-user", "Este alt ou"],
+        ), patch(
+            "gui.ontology.window.messagebox.askyesnocancel",
+            return_value=True,
+        ):
+            review._leave_selected_group()
+
+        self.assertIsNone(object_for_occurrence(self.context, occurrence))
+        self.assertEqual(
+            1, len(active_decisions(self.context, "different_objects")),
+        )
+        with self.assertRaisesRegex(ValueError, "separat anterior"):
+            self.confirm_identity(self.context)
+
+        destination = self.app._session_store().path_for(
+            self.context.session_id,
+            self.context.source_sha256,
+        )
+        restored = load_session_context(destination)
+        self.assertEqual(
+            set(self.context.identities), set(restored.identities)
+        )
+
     def test_deleting_a_confirmed_individual_leaves_the_group_first(self):
         review = self.checked_review()
         self.confirm_identity(self.context)

@@ -62,9 +62,25 @@ class LeaveConfirmedGroupTest(RetractionDialogCase):
         self.prepared = SimpleNamespace(
             remaining=("a", "b"), reconnections=("legătură",),
         )
+        self.separated = SimpleNamespace(separations=("a", "b"))
 
-    def leave(self, texts=("Elena", "Greșeală"), accepted=True, intro=""):
-        """Rulează dialogurile cu răspunsurile date."""
+    def prepared_for(self, *_args, separate=False, **_options):
+        if separate:
+            return self.separated
+        return self.prepared
+
+    def leave(
+        self,
+        texts=("Elena", "Greșeală"),
+        accepted=True,
+        intro="",
+        separate=False,
+    ):
+        """Rulează dialogurile cu răspunsurile date.
+
+        accepted răspunde la ștergerea unui individ (cu intro), iar separate
+        la ieșirea obișnuită: True, False sau None pentru renunțare.
+        """
         with patch(
             "gui.ontology.window.simpledialog.askstring",
             side_effect=list(texts),
@@ -72,8 +88,11 @@ class LeaveConfirmedGroupTest(RetractionDialogCase):
             "gui.ontology.window.messagebox.askyesno",
             return_value=accepted,
         ) as self.ask_summary, patch(
+            "gui.ontology.window.messagebox.askyesnocancel",
+            return_value=separate,
+        ) as self.ask_separation, patch(
             "gui.ontology.window.prepare_occurrence_retraction",
-            return_value=self.prepared,
+            side_effect=self.prepared_for,
         ) as self.prepare:
             return self.window._leave_confirmed_group(
                 OCCURRENCE, "Ou_02", intro,
@@ -90,6 +109,8 @@ class LeaveConfirmedGroupTest(RetractionDialogCase):
             justification="Greșeală",
         )
         self.on_retraction.assert_called_once_with(self.prepared)
+        # Individul urmează să fie șters, deci separarea nu se oferă.
+        self.ask_separation.assert_not_called()
 
         first_prompt = self.ask_text.call_args_list[0].args[1]
         self.assertIn("Trebuie scoasă întâi din grup.", first_prompt)
@@ -106,17 +127,33 @@ class LeaveConfirmedGroupTest(RetractionDialogCase):
         self.assertIn("a ieșit din grupul confirmat", self.window.status.get())
         self.assert_status_level(STATUS_SUCCESS)
 
+    def test_the_answer_decides_whether_the_occurrence_is_separated(self):
+        for separate, written in (
+            (True, self.separated),
+            (False, self.prepared),
+        ):
+            with self.subTest(separate=separate):
+                self.on_retraction.reset_mock()
+
+                self.assertIs(True, self.leave(separate=separate))
+
+                self.on_retraction.assert_called_once_with(written)
+                self.ask_summary.assert_not_called()
+                question = self.ask_separation.call_args.args[1]
+                self.assertIn("O separi și de aparițiile rămase?", question)
+
     def test_giving_up_at_any_dialog_writes_nothing(self):
         cases = (
-            ("fără autor", (None,), True),
-            ("fără motiv", ("Elena", None), True),
-            ("motiv gol", ("Elena", "   "), True),
-            ("rezumat refuzat", ("Elena", "Greșeală"), False),
+            ("fără autor", {"texts": (None,)}),
+            ("fără motiv", {"texts": ("Elena", None)}),
+            ("motiv gol", {"texts": ("Elena", "   ")}),
+            ("rezumat refuzat", {"separate": None}),
+            ("ștergere refuzată", {"intro": "Se șterge.", "accepted": False}),
         )
 
-        for label, texts, accepted in cases:
+        for label, answers in cases:
             with self.subTest(label=label):
-                self.assertIs(False, self.leave(texts, accepted))
+                self.assertIs(False, self.leave(**answers))
                 self.on_retraction.assert_not_called()
                 self.assertIs(self.proposals, self.window.clip_proposals)
 

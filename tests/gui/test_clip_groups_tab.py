@@ -7,7 +7,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PIL import Image
 from rdflib import Graph, Literal, RDF, RDFS, URIRef
@@ -345,6 +345,45 @@ class ClipGroupsTabTest(unittest.TestCase):
         self.assertIn(
             "Scoate din grupul confirmat", self.window.status.get(),
         )
+
+    def refuse_with_review(self, *, answer, found=True):
+        """Refuzul cu Revizia deschisă; întoarce căutarea individului."""
+        self.prepare_review()
+        select = Mock(return_value=found)
+        self.window.review.select_individual = select
+        self.window.tabs.tab(self.window.review_tab, state="normal")
+        self.show_chains(make_chain("a", "b", "c"))
+        self.mark_confirmed("a", "b")
+        self.select("0:1")
+
+        with patch(
+            "gui.ontology.window.messagebox.askyesno", return_value=answer,
+        ) as ask:
+            self.window._remove_selected_member()
+
+        self.assertIn("Vas_b [cadrul 2]", ask.call_args.args[1])
+        return select
+
+    def selected_tab(self):
+        return self.window.tabs.select()
+
+    def test_the_refusal_can_open_the_review_at_the_occurrence(self):
+        select = self.refuse_with_review(answer=True)
+
+        select.assert_called_once_with("frame-2", URIRef(EX + "ind-b"))
+        self.assertEqual(str(self.window.review_tab), self.selected_tab())
+
+    def test_declining_the_review_keeps_the_groups_open(self):
+        select = self.refuse_with_review(answer=False)
+
+        select.assert_not_called()
+        self.assertEqual(str(self.window.clip_tab), self.selected_tab())
+
+    def test_an_individual_missing_from_the_graph_is_reported(self):
+        self.refuse_with_review(answer=True, found=False)
+
+        self.assertEqual(str(self.window.clip_tab), self.selected_tab())
+        self.assertIn("nu mai este în graful", self.window.status.get())
 
     def test_moving_from_a_confirmed_group_explains_the_refusal(self):
         self.show_chains(make_chain("a", "b"), make_chain("c", "d"))

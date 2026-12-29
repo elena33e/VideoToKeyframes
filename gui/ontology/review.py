@@ -83,6 +83,10 @@ def _label(graph: Graph, iri: URIRef, *, schema: Graph | None = None) -> str:
 
     return min(candidates)[2] if candidates else _local_name(str(iri))
 
+def _label_in_frame(graph: Graph, individual: URIRef, position: int) -> str:
+    """Numele individului și cadrul lui, numerotat ca în lista „Cadru”."""
+    return f"{_label(graph, individual)} [cadrul {position + 1}]"
+
 def entity_text(entity: dict[str, Any]) -> str:
     """Numele, caracteristicile și poziția unei apariții din observație."""
     details = []
@@ -519,53 +523,68 @@ class OntologyReview(ttk.Frame):
 
         detail_panel = ttk.Frame(tabs, padding=8)
         tabs.add(detail_panel, text="Fișa individului")
+        self.detail_panel = detail_panel
+
+        # Rândul de jos își rezervă locul primul, ca să rămână vizibil.
+        actions = ttk.Frame(detail_panel)
+        actions.pack(side="bottom", fill="x", pady=(6, 0))
         self.details = ScrolledText(detail_panel, wrap="word", state="disabled", width=45, height=6)
         self.details.pack(fill="both", expand=True)
 
+        individual_actions = ttk.Frame(detail_panel)
+        individual_actions.pack(fill="x")
+        individual_actions.columnconfigure((0, 1), weight=1)
+
         self.change_type_button = ttk.Button(
-            detail_panel, text="Schimbă tipul…", state="disabled",
+            individual_actions,
+            text="Schimbă tipul…",
+            state="disabled",
             command=self._change_type,
         )
-        self.change_type_button.pack(anchor="w", pady=(6, 0))
-
         self.add_occurrence_button = ttk.Button(
-            detail_panel,
+            individual_actions,
             text="Adaugă apariție din observație…",
             state="disabled",
             command=self._add_source_occurrence,
         )
-        self.add_occurrence_button.pack(anchor="w", pady=(6, 0))
-
         self.add_relation_button = ttk.Button(
-            detail_panel,
+            individual_actions,
             text="Adaugă relație…",
             state="disabled",
             command=self._add_relation,
         )
-        self.add_relation_button.pack(anchor="w", pady=(6, 0))
-
         self.remove_individual_button = ttk.Button(
-            detail_panel,
+            individual_actions,
             text="Șterge individul",
             state="disabled",
             command=self._remove_selected_individual,
         )
-        self.remove_individual_button.pack(anchor="w", pady=(6, 0))
-
         self.leave_group_button = ttk.Button(
-            detail_panel,
+            individual_actions,
             text="Scoate din grupul confirmat…",
             state="disabled",
             command=self._leave_selected_group,
         )
-        self.leave_group_button.pack(anchor="w", pady=(6, 0))
         self.cancel_separation_button = ttk.Button(
-            detail_panel,
+            individual_actions,
             text="Anulează o separare…",
             state="disabled",
             command=self._cancel_selected_separation,
         )
-        self.cancel_separation_button.pack(anchor="w", pady=(6, 0))
+
+        individual_buttons = (
+            self.change_type_button,
+            self.add_occurrence_button,
+            self.add_relation_button,
+            self.remove_individual_button,
+            self.leave_group_button,
+            self.cancel_separation_button,
+        )
+        for index, button in enumerate(individual_buttons):
+            row, column = divmod(index, 2)
+            button.grid(
+                row=row, column=column, sticky="ew", padx=2, pady=(6, 0),
+            )
 
         relations_panel = ttk.Frame(detail_panel)
         relations_panel.pack(fill="both", expand=True, pady=(8, 0))
@@ -588,8 +607,6 @@ class OntologyReview(ttk.Frame):
         self.relation_table.pack(side="left", fill="both", expand=True)
         self.relation_table.bind("<<TreeviewSelect>>", self._sync_edit_buttons)
 
-        actions = ttk.Frame(detail_panel)
-        actions.pack(fill="x", pady=(6, 0))
         self.remove_button = ttk.Button(
             actions, text="Elimină relația", state="disabled",
             command=self._remove_selected_relation,
@@ -794,7 +811,11 @@ class OntologyReview(ttk.Frame):
         widget.insert("1.0", text)
         widget.configure(state="disabled")
 
-    def _show_frame(self, _event=None) -> None:
+    def _show_frame(
+            self,
+            _event=None,
+            selection: tuple[URIRef, URIRef] | None = None,
+    ) -> None:
         frame = self.frames[self.selector.current()]
 
         self._show_source(frame)
@@ -811,7 +832,25 @@ class OntologyReview(ttk.Frame):
             self.check_text,
             "Rezultatul pentru graful candidat inițial.\n\n" + text,
         )
-        self._render_tree()
+        self._render_tree(selection)
+
+    def select_individual(self, frame_id: str, individual: URIRef) -> bool:
+        """Deschide fișa individului; False dacă nu mai este în graf."""
+        for position, frame in enumerate(self.frames):
+            if frame.frame_id != frame_id:
+                continue
+
+            graph = self.revisions[frame.analysis_id].graph
+            class_iri = graph.value(individual, RDF.type)
+            if class_iri is None:
+                return False
+
+            self.selector.current(position)
+            self._show_frame(selection=(individual, class_iri))
+            self.detail_panel.master.select(self.detail_panel)
+            return True
+
+        return False
 
     def _render_tree(self, selection: tuple[URIRef, URIRef] | None = None) -> None:
         graph = self._current_revision().graph
@@ -964,13 +1003,14 @@ class OntologyReview(ttk.Frame):
         if self._leave_confirmed_group is None:
             return None
 
-        frame = self.frames[self.selector.current()]
+        position = self.selector.current()
+        frame = self.frames[position]
         graph = self._current_revision().graph
         occurrence = frame.occurrence_for_individual(individual, graph)
         if occurrence is None:
             return None
 
-        label = _label(graph, individual)
+        label = _label_in_frame(graph, individual, position)
         return self._leave_confirmed_group(occurrence, label, intro)
 
     def _leave_selected_group(self) -> None:
@@ -979,9 +1019,13 @@ class OntologyReview(ttk.Frame):
             return
 
         if self._leave_group(individual) is None:
+            graph = self._current_revision().graph
+            label = _label_in_frame(
+                graph, individual, self.selector.current(),
+            )
             messagebox.showinfo(
                 "Scoate din grupul confirmat",
-                "Individul ales nu face parte dintr-un grup confirmat.",
+                f"„{label}” nu face parte dintr-un grup confirmat.",
                 parent=self,
             )
 
@@ -990,19 +1034,20 @@ class OntologyReview(ttk.Frame):
         if individual is None or self._cancel_separation is None:
             return
 
-        frame = self.frames[self.selector.current()]
+        position = self.selector.current()
+        frame = self.frames[position]
         graph = self._current_revision().graph
+        label = _label_in_frame(graph, individual, position)
         occurrence = frame.occurrence_for_individual(individual, graph)
 
         cancelled = None
         if occurrence is not None:
-            label = _label(graph, individual)
             cancelled = self._cancel_separation(occurrence, label)
 
         if cancelled is None:
             messagebox.showinfo(
                 "Anulează o separare",
-                "Individul ales nu este separat de nicio apariție.",
+                f"„{label}” nu este separat de nicio apariție.",
                 parent=self,
             )
 

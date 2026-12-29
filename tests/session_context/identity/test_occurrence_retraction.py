@@ -88,12 +88,15 @@ class OccurrenceRetractionTest(unittest.TestCase):
             self.context, self.occurrences[pairs[0][0]]
         )
 
-    def prepare(self, index, justification="Apariție greșită."):
+    def prepare(
+        self, index, justification="Apariție greșită.", separate=False,
+    ):
         return prepare_occurrence_retraction(
             self.context,
             self.occurrences[index],
             decided_by="operator",
             justification=justification,
+            separate=separate,
         )
 
     def members_of(self, tracked_iri, context=None):
@@ -378,6 +381,42 @@ class OccurrenceRetractionTest(unittest.TestCase):
                 self.context, self.prepare_cancel(separation),
             )
         self.assertEqual(after, set(self.context.identities))
+
+    def test_leaving_can_separate_the_occurrence_from_the_others(self):
+        tracked_iri = self.confirm((0, 1), (1, 2), (2, 3))
+
+        self.assertEqual((), self.prepare(1).separations)
+        apply_occurrence_retraction(
+            self.context, self.prepare(1, separate=True),
+        )
+
+        self.assertEqual([0, 2, 3], self.members_of(tracked_iri))
+        self.assertEqual([({0, 2, 3}, 3)], self.separated_from(1))
+        with self.assertRaisesRegex(ValueError, "separat anterior"):
+            self.join(0, 1, tracked_iri)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "context.trig"
+            save_session_context(self.context, path)
+            restored = load_session_context(path)
+        self.assertEqual([({0, 2, 3}, 3)], self.separated_from(1, restored))
+
+        # O separare greșită se anulează la fel ca oricare alta.
+        apply_occurrence_retraction(
+            self.context, self.prepare_cancel(self.separation_between(1, 0)),
+        )
+        self.join(0, 1, tracked_iri)
+        self.assertEqual([0, 1, 2, 3], self.members_of(tracked_iri))
+
+    def test_leaving_a_pair_with_separation_keeps_one_separation(self):
+        self.confirm((0, 1))
+
+        apply_occurrence_retraction(
+            self.context, self.prepare(1, separate=True),
+        )
+
+        self.assertEqual([], self.confirmed_indexes())
+        self.assertEqual([({0}, 1)], self.separated_from(1))
 
     def test_context_is_saved_and_restored_after_a_cancelled_separation(self):
         self.separate_from_a_confirmed_group()

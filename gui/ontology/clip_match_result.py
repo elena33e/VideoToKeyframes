@@ -308,6 +308,7 @@ def leave_group_text(
     label: str,
     remaining_count: int,
     link_count: int,
+    offer_separation: bool,
 ) -> str:
     """Ce se schimbă când o apariție iese dintr-un grup confirmat."""
     lines = [f"„{label}” iese din grupul confirmat.", ""]
@@ -323,8 +324,17 @@ def leave_group_text(
         "",
         "„Anulează ultima modificare” nu o va pune înapoi în grup.",
         "",
-        "Continui?",
     ])
+
+    if offer_separation:
+        lines.extend([
+            "O separi și de aparițiile rămase?",
+            "",
+            "Da: iese și nu mai este propusă lângă ele.",
+            "Nu: doar iese și poate fi propusă din nou.",
+        ])
+    else:
+        lines.append("Continui?")
     return "\n".join(lines)
 
 def separated_group_text(

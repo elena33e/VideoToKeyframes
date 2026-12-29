@@ -51,7 +51,9 @@ class UndoEditTest(unittest.TestCase):
 
         OntologyReview._undo_edit(review)
 
-        leave.assert_called_once_with(OCCURRENCE, "o1", LEAVE_GROUP_INTRO)
+        leave.assert_called_once_with(
+            OCCURRENCE, "o1 [cadrul 1]", LEAVE_GROUP_INTRO,
+        )
         self.assertTrue(self.individual_exists(revision))
         self.assertTrue(revision.can_undo)
         review._render_tree.assert_not_called()

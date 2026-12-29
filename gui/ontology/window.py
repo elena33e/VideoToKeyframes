@@ -90,6 +90,7 @@ from session_context.identity.resolution.confirmation import (
     prepare_clip_match_confirmation,
 )
 from session_context.identity.resolution.editing import (
+    ConfirmedGroupError,
     add_member,
     create_group,
     group_index_of,
@@ -1241,14 +1242,15 @@ class OntologyWindow(ttk.Frame):
             title: str,
             author_prompt: str,
             prepare: Callable[
-                [str, str], tuple[PreparedOccurrenceRetraction, str]
+                [str, str], PreparedOccurrenceRetraction | None
             ],
             failure: str,
     ) -> bool:
-        """Cere autorul și motivul, arată rezumatul și scrie retragerea.
+        """Cere autorul și motivul, apoi scrie retragerea acceptată.
 
-        prepare primește autorul și motivul și întoarce retragerea pregătită
-        și rezumatul ei. Întoarce False dacă nu s-a scris nimic.
+        prepare primește autorul și motivul, arată rezumatul și întoarce
+        retragerea sau None dacă expertul renunță. Întoarce False dacă nu
+        s-a scris nimic.
         """
         answer = self._ask_author_and_reason(title, author_prompt, "Motivul")
         if answer is None:
@@ -1259,8 +1261,8 @@ class OntologyWindow(ttk.Frame):
             if self.on_occurrence_retraction is None:
                 raise ValueError("Contextul activ nu este disponibil.")
 
-            prepared, summary = prepare(author, reason)
-            if not messagebox.askyesno(title, summary, parent=self):
+            prepared = prepare(author, reason)
+            if prepared is None:
                 return False
 
             self.on_occurrence_retraction(prepared)
@@ -1298,9 +1300,13 @@ class OntologyWindow(ttk.Frame):
             self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return False
 
+        title = "Scoate din grupul confirmat"
+        # Cu intro, individul urmează să dispară, deci nu mai are ce separa.
+        offer_separation = not intro
+
         def prepare(
                 author: str, reason: str,
-        ) -> tuple[PreparedOccurrenceRetraction, str]:
+        ) -> PreparedOccurrenceRetraction | None:
             prepared = prepare_occurrence_retraction(
                 context,
                 occurrence,
@@ -1311,15 +1317,33 @@ class OntologyWindow(ttk.Frame):
                 label,
                 len(prepared.remaining),
                 len(prepared.reconnections),
+                offer_separation,
             )
-            return prepared, summary
+            if not offer_separation:
+                if messagebox.askyesno(title, summary, parent=self):
+                    return prepared
+                return None
+
+            separate = messagebox.askyesnocancel(title, summary, parent=self)
+            if separate is None:
+                return None
+            if not separate:
+                return prepared
+
+            return prepare_occurrence_retraction(
+                context,
+                occurrence,
+                decided_by=author,
+                justification=reason,
+                separate=True,
+            )
 
         author_prompt = "Autorul modificării"
         if intro:
             author_prompt = f"{intro}\n\n{author_prompt}"
 
         written = self._write_retraction(
-            "Scoate din grupul confirmat",
+            title,
             author_prompt,
             prepare,
             "Apariția nu a fost scoasă din grup.",
@@ -1384,7 +1408,7 @@ class OntologyWindow(ttk.Frame):
 
         def prepare(
                 author: str, reason: str,
-        ) -> tuple[PreparedOccurrenceRetraction, str]:
+        ) -> PreparedOccurrenceRetraction | None:
             prepared = prepare_separation_retraction(
                 context,
                 chosen,
@@ -1394,7 +1418,9 @@ class OntologyWindow(ttk.Frame):
             summary = cancel_separation_text(
                 label, group_text, len(prepared.retractions), in_group,
             )
-            return prepared, summary
+            if not messagebox.askyesno(title, summary, parent=self):
+                return None
+            return prepared
 
         written = self._write_retraction(
             title,
@@ -1735,6 +1761,29 @@ class OntologyWindow(ttk.Frame):
         message += self._pending_separations_text(previous)
         self._set_status(message, STATUS_SUCCESS)
 
+    def _offer_review(self, member: MatchOccurrence, reason: str) -> None:
+        """Arată refuzul și oferă deschiderea Reviziei la apariția dată."""
+        self._set_status(reason, STATUS_WARNING)
+        if self.review is None:
+            return
+
+        label = occurrence_label(self.clip_context, member)
+        question = (
+            f"„{label}” face parte dintr-un grup confirmat.\n\n"
+            "Deschizi Revizia la această apariție, ca să o scoți din grup?"
+        )
+        if not messagebox.askyesno("Scoate din grup", question, parent=self):
+            return
+
+        if self.review.select_individual(
+                member.frame_id, member.individual_iri,
+        ):
+            self.tabs.select(self.review_tab)
+        else:
+            self._set_status(
+                f"„{label}” nu mai este în graful cadrului.", STATUS_WARNING,
+            )
+
     def _remove_selected_member(self) -> None:
         """Scoate din grup apariția aleasă; separarea se scrie la confirmare."""
         if self.busy or self.clip_proposals is None:
@@ -1750,6 +1799,10 @@ class OntologyWindow(ttk.Frame):
         before = self.clip_proposals
         try:
             edited = remove_member(before, int(group_row), int(position))
+        except ConfirmedGroupError as exc:
+            self._offer_review(member, str(exc))
+            return
+
         except ValueError as exc:
             self._set_status(str(exc), STATUS_WARNING)
             return
