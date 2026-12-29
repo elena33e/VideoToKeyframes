@@ -13,6 +13,7 @@ from rdflib import Graph
 
 from gui.workflow_app import WorkflowGUI
 from ontology.catalog import load_ontology_with_source
+from ontology.loader import load_ontology_source
 from ontology.context import build_ontology_context_with_source
 from workflow.models import WorkflowSession
 
@@ -53,6 +54,13 @@ class WorkflowGUITest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name)
+        # Cache-ul testului dispare odată cu folderul lui temporar.
+        cache_patch = patch.dict(
+            load_ontology_source.__kwdefaults__,
+            {"cache_dir": self.folder / "cache"},
+        )
+        cache_patch.start()
+        self.addCleanup(cache_patch.stop)
         self.paths = []
         for index in range(2):
             path = self.folder / f"frame{index}.png"
