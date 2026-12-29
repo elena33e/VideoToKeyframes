@@ -152,6 +152,12 @@ def _ontology_location(
 
     return path, rdf_format
 
+def _local_time(value) -> str:
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return "o dată necunoscută"
+    return moment.astimezone().strftime("%d.%m.%Y, %H:%M")
 
 def ontology_description(
     result: dict | None,
@@ -217,9 +223,11 @@ def ontology_description(
         )
 
     if result.get("reused"):
+        checked_at = _local_time(result.get("started_at"))
         lines.extend([
             "",
-            "Rezultat reutilizat din cache pentru aceleași date.",
+            f"Rezultat reutilizat, verificat la {checked_at}. "
+            "„Reîncarcă ontologia” reia încărcarea și verificarea.",
         ])
 
     inferences = result.get("inferred_triples")

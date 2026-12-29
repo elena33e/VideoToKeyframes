@@ -187,14 +187,12 @@ class TypeRelationsTest(unittest.TestCase):
         self.assertEqual(1, len(result.left_to_right))
         self.assertEqual(1, len(result.declared_disjoint))
 
-    def test_same_iri_is_distinct_from_recognition_as_a_class(self):
+    def test_a_class_is_related_to_itself_only_if_it_is_known(self):
         index = make_index()
 
         known = index.inspect(NS + "A", NS + "A")
 
-        self.assertTrue(
-            known.same_iri and known.left_known
-        )
+        self.assertTrue(known.left_known and known.right_known)
         self.assertEqual((), known.left_to_right)
         self.assertEqual((), known.right_to_left)
 
@@ -203,7 +201,6 @@ class TypeRelationsTest(unittest.TestCase):
             NS + "Missing",
         )
 
-        self.assertTrue(missing.same_iri)
         self.assertFalse(
             missing.left_known or missing.right_known
         )

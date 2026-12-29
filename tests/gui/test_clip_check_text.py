@@ -57,12 +57,36 @@ class ClipCheckTextTest(unittest.TestCase):
             check, self.proposals, self.context, ("0",), "Graful comun este inconsistent",
         )
 
-        self.assertIn("nu au fost testate", text)
+        self.assertIn("există și fără grupurile selectate", text)
         self.assertIn("clase nesatisfiabile: 2", text)
         self.assertIn("servet [cadrul 1] : Servet", text)
         self.assertIn("Individul este în Nothing.", text)
+        self.assertIn("Mesaj HermiT (graful comun):", text)
 
-    def test_compatible_result_lists_new_inferences(self):
+    def test_incompatible_result_points_to_the_selected_groups(self):
+        check = IdentityGraphCheck(
+            "incompatible",
+            report={
+                "status": "inconsistent",
+                "reference": {"status": "consistent", "unsatisfiable_classes": []},
+                "candidate": {
+                    "status": "inconsistent",
+                    "inconsistency_message": "Clase disjuncte.",
+                },
+                "asserted_unsatisfiable_types": [],
+            },
+        )
+
+        text = format_clip_check(
+            check, self.proposals, self.context, ("0",), "Incompatibilă logic",
+        )
+
+        self.assertIn(
+            "Mesaj HermiT (graful comun cu grupurile selectate):", text,
+        )
+        self.assertNotIn("există și fără grupurile selectate", text)
+
+    def test_compatible_result_shows_no_contradiction(self):
         check = IdentityGraphCheck(
             "compatible",
             report={
@@ -70,11 +94,6 @@ class ClipCheckTextTest(unittest.TestCase):
                 "reference": {"status": "consistent", "unsatisfiable_classes": []},
                 "candidate": {"status": "consistent"},
                 "asserted_unsatisfiable_types": [],
-                "additional_inferences": [{
-                    "subject": "urn:test:a",
-                    "predicate": CRM + "sameAs",
-                    "object": "urn:test:b",
-                }],
             },
         )
 
@@ -82,8 +101,8 @@ class ClipCheckTextTest(unittest.TestCase):
             check, self.proposals, self.context, ("0",), "Compatibilă logic",
         )
 
-        self.assertNotIn("nu au fost testate", text)
-        self.assertIn("Inferențe noi după ipoteze: 1", text)
+        self.assertNotIn("există și fără grupurile selectate", text)
+        self.assertNotIn("Mesaj HermiT", text)
 
     def test_technical_error_is_shown(self):
         check = IdentityGraphCheck(

@@ -453,8 +453,8 @@ def format_clip_check(
     if check.status == "baseline_inconsistent":
         lines.extend([
             "",
-            "Verificarea s-a oprit la graful comun, înaintea ipotezelor. "
-            "Grupurile selectate nu au fost testate.",
+            "Contradicția există și fără grupurile selectate. "
+            "Nu se poate spune dacă ele adaugă altele.",
         ])
 
     lines.extend(["", "Ontologia"])
@@ -475,9 +475,13 @@ def format_clip_check(
         asserted_lines.append(f"    {name} : {local_name(item['class_iri'])}")
     _limited(lines, sorted(asserted_lines))
 
+    checked_graph = "graful comun"
+    if check.status == "incompatible":
+        checked_graph = "graful comun cu grupurile selectate"
+
     messages = (
         ("ontologia singură", reference.get("inconsistency_message")),
-        ("graful comun", candidate.get("inconsistency_message")),
+        (checked_graph, candidate.get("inconsistency_message")),
     )
     for name, message in messages:
         if message:
@@ -490,19 +494,6 @@ def format_clip_check(
             f"{error.get('stage')} · {error.get('type')} · "
             f"{error.get('message')}",
         ])
-
-    inferences = report.get("additional_inferences") or []
-    if inferences:
-        lines.extend(["", f"Inferențe noi după ipoteze: {len(inferences)}"])
-        inference_lines = []
-        for item in inferences:
-            inference_lines.append(
-                "    "
-                f"{local_name(item['subject'])} "
-                f"{local_name(item['predicate'])} "
-                f"{local_name(item['object'])}"
-            )
-        _limited(lines, inference_lines)
 
     return "\n".join(lines)
 

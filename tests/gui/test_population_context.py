@@ -16,6 +16,7 @@ from ontology.loader import graph_sha256
 from ontology_population.storage import save_review_report
 from ontology_population.review import build_review_frames
 from reasoning import reasoning_state
+from reasoning.cache import ReasoningCache
 
 import tests.gui.test_workflow_gui as workflow_fixtures
 import tests.ontology_population.test_population_sources as population_fixtures
@@ -63,7 +64,8 @@ class PopulationContextGUITest(unittest.TestCase):
         self.reasoner_mock = reasoner_patch.start()
         self.addCleanup(reasoner_patch.stop)
 
-        self.app.reasoning_cache.clear()
+        # Fiecare test numără rulările pornind de la un cache gol.
+        self.app.reasoning_cache = ReasoningCache()
         self.app._open_ontology()
         self.window = self.app.ontology_window
         self.addCleanup(self.cleanup_window)
@@ -76,6 +78,7 @@ class PopulationContextGUITest(unittest.TestCase):
             engine,
             expected=None,
             candidate_sha256=None,
+            consistency_only=False,
     ):
         status = self.reference_status if candidate is None else self.candidate_status
         return {
@@ -563,6 +566,7 @@ class PopulationContextGUITest(unittest.TestCase):
             engine,
             expected=None,
             candidate_sha256=None,
+            consistency_only=False,
         ):
             with self.window.events.mutex:
                 kinds = [

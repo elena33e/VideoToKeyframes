@@ -7,8 +7,8 @@ from typing import Literal
 from rdflib import Graph, OWL, URIRef
 
 from ontology.reader import OntologySource
+from ontology.loader import append_graph
 from .cache import ReasoningCache
-from .service import append_graph
 
 
 _CHECK_GRAPH_IRI = URIRef("urn:video-to-keyframes:identity:check")
@@ -81,7 +81,7 @@ def verify_identity_pairs(
     cache: ReasoningCache,
     engine: str = "hermit",
 ) -> IdentityGraphCheck:
-    """Verifică împreună ipotezele peste o bază deja verificată."""
+    """Verifică ipotezele împreună; baza se verifică doar la o contradicție."""
     pairs = tuple(pairs)
     if not pairs:
         raise ValueError("Selectează cel puțin o ipoteză.")
@@ -99,7 +99,7 @@ def verify_identity_pairs(
         if (second, OWL.sameAs, first) not in hypothesis:
             hypothesis.add((first, OWL.sameAs, second))
 
-    return _verify_graph(
+    check = _verify_graph(
         source, hypothesis, cache=cache, engine=engine, stage="hypothesis",
         statuses={
             "consistent": "compatible",
@@ -107,3 +107,13 @@ def verify_identity_pairs(
             "reference_inconsistent": "baseline_inconsistent",
         },
     )
+    if check.status != "incompatible":
+        return check
+
+    # Contradicția poate veni din ipoteze sau poate exista deja în bază.
+    baseline_check = verify_identity_baseline(
+        source, baseline, cache=cache, engine=engine,
+    )
+    if baseline_check.status != "consistent":
+        return baseline_check
+    return check
