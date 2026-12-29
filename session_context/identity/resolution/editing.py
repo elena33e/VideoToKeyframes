@@ -17,6 +17,8 @@ from ..connectivity import missing_links
 from ..graph import SAME_FRAME_MESSAGE
 
 
+class ConfirmedGroupError(ValueError):
+    """Editarea ar despărți două apariții din același grup confirmat."""
 def group_index_of(
     proposals: ClipMatchProposals,
     occurrence: MatchOccurrence,
@@ -113,7 +115,7 @@ def _require_separable(
 
         for member in remaining:
             if member.occurrence_iri in confirmed:
-                raise ValueError(
+                raise ConfirmedGroupError(
                     "Apariția face parte dintr-un grup confirmat. "
                     "Folosește «Scoate din grupul confirmat…» din Revizie."
                 )

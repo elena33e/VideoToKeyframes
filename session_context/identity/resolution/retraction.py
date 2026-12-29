@@ -33,6 +33,7 @@ class PreparedOccurrenceRetraction:
     retractions: tuple[IdentityRetraction, ...]
     reconnections: tuple[IdentityDecision, ...] = ()
     remaining: tuple[URIRef, ...] = ()
+    separations: tuple[IdentityDecision, ...] = ()
 
 @dataclass(frozen=True)
 class OccurrenceSeparation:
@@ -152,12 +153,14 @@ def prepare_occurrence_retraction(
     *,
     decided_by: str,
     justification: str,
+    separate: bool = False,
 ) -> PreparedOccurrenceRetraction:
     """Pregătește retragerea, fără să modifice contextul.
 
     Se retrag deciziile same_object active care numesc apariția. Dacă
     membrii rămași nu mai sunt legați între ei, legăturile lipsă devin
     decizii noi, pe același obiect.
+    Cu separate=True, apariția este și separată de fiecare membru rămas.
     """
     occurrence = URIRef(occurrence_iri)
     tracked_iri = object_for_occurrence(context, occurrence)
@@ -184,7 +187,7 @@ def prepare_occurrence_retraction(
 
     object_id = tracked_object_id(context, tracked_iri)
     remaining = _remaining_members(context, tracked_iri, occurrence)
-    reconnection_justification = json.dumps({
+    decision_justification = json.dumps({
         "method": "occurrence-retraction-v1",
         "text": justification,
         "retracted_occurrence": str(occurrence),
@@ -199,13 +202,26 @@ def prepare_occurrence_retraction(
             outcome="same_object",
             object_id=object_id,
             decided_by=decided_by,
-            justification=reconnection_justification,
+            justification=decision_justification,
         ))
+
+    separations = []
+    if separate:
+        for member in remaining:
+            separations.append(IdentityDecision(
+                session_id=context.session_id,
+                left_occurrence_iri=str(occurrence),
+                right_occurrence_iri=str(member),
+                outcome="different_objects",
+                decided_by=decided_by,
+                justification=decision_justification,
+            ))
 
     return PreparedOccurrenceRetraction(
         retractions=tuple(retractions),
         reconnections=tuple(reconnections),
         remaining=tuple(remaining),
+        separations=tuple(separations),
     )
 
 
@@ -213,9 +229,9 @@ def apply_occurrence_retraction(
     context: SessionContext,
     prepared: PreparedOccurrenceRetraction,
 ) -> None:
-    """Scrie retragerile, apoi legăturile dintre membrii rămași."""
+    """Scrie retragerile, apoi legăturile și separările noi."""
     for retraction in prepared.retractions:
         retract_decision(context, retraction)
 
-    for decision in prepared.reconnections:
+    for decision in prepared.reconnections + prepared.separations:
         record_identity_decision(context, decision)

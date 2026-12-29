@@ -78,7 +78,7 @@ class SelectedIndividualTest(unittest.TestCase):
 
         self.assertFalse(self.individual_exists(revision))
         leave.assert_called_once_with(
-            OCCURRENCE, "individual", LEAVE_GROUP_INTRO,
+            OCCURRENCE, "individual [cadrul 1]", LEAVE_GROUP_INTRO,
         )
 
     def test_occurrence_that_left_its_group_is_removed(self):
@@ -112,7 +112,9 @@ class SelectedIndividualTest(unittest.TestCase):
         with patch("gui.ontology.review.messagebox") as box:
             OntologyReview._leave_selected_group(review)
 
-        leave.assert_called_once_with(OCCURRENCE, "individual", "")
+        leave.assert_called_once_with(
+            OCCURRENCE, "individual [cadrul 1]", "",
+        )
         box.showinfo.assert_not_called()
         self.assertTrue(self.individual_exists(revision))
         self.assertFalse(revision.can_undo)
@@ -131,7 +133,7 @@ class SelectedIndividualTest(unittest.TestCase):
                     OntologyReview._leave_selected_group(review)
 
                 self.assertIn(
-                    "nu face parte dintr-un grup confirmat",
+                    "„individual [cadrul 1]” nu face parte dintr-un grup",
                     box.showinfo.call_args.args[1],
                 )
 
@@ -152,7 +154,9 @@ class SelectedIndividualTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 cancel, box = self.cancel_separation(answer)
 
-                cancel.assert_called_once_with(OCCURRENCE, "individual")
+                cancel.assert_called_once_with(
+                    OCCURRENCE, "individual [cadrul 1]",
+                )
                 box.showinfo.assert_not_called()
 
     def test_an_individual_without_separations_is_explained(self):
@@ -167,7 +171,7 @@ class SelectedIndividualTest(unittest.TestCase):
                     occurrence is not None, cancel.called,
                 )
                 self.assertIn(
-                    "nu este separat de nicio apariție",
+                    "„individual [cadrul 1]” nu este separat",
                     box.showinfo.call_args.args[1],
                 )
 
