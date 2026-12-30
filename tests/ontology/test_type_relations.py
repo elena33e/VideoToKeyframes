@@ -1,5 +1,6 @@
 """Teste pentru căi între clase, fără raționator OWL sau apeluri AI."""
 
+import math
 import unittest
 from hashlib import sha256
 from pathlib import Path
@@ -50,6 +51,52 @@ def make_index(body=""):
     return ClassRelationIndex(
         make_source(DECLARATIONS + body)
     )
+
+
+class InformationContentTest(unittest.TestCase):
+    """Formula: 1 - log(descendenți + 1) / log(numărul claselor)."""
+
+    def contents(self, body):
+        index = make_index(body)
+        values = []
+        for name in ("A", "B", "C"):
+            values.append(index.information_content(NS + name))
+        return values
+
+    def test_specificity_decreases_towards_the_root(self):
+        leaf, middle, root = self.contents(
+            "ex:A rdfs:subClassOf ex:B . ex:B rdfs:subClassOf ex:C ."
+        )
+
+        self.assertEqual(1.0, leaf)
+        self.assertAlmostEqual(1.0 - math.log(2) / math.log(3), middle)
+        self.assertAlmostEqual(0.0, root)
+
+    def test_a_descendant_is_counted_once_on_several_paths(self):
+        _, _, root = self.contents(
+            "ex:A rdfs:subClassOf ex:B, ex:C . ex:B rdfs:subClassOf ex:C ."
+        )
+
+        self.assertAlmostEqual(0.0, root)
+
+    def test_equivalent_classes_are_not_descendants(self):
+        first, second, parent = self.contents(
+            "ex:A owl:equivalentClass ex:B . ex:B rdfs:subClassOf ex:C ."
+        )
+
+        self.assertEqual(1.0, first)
+        self.assertEqual(1.0, second)
+        self.assertAlmostEqual(0.0, parent)
+
+    def test_an_unknown_class_says_nothing(self):
+        index = make_index()
+
+        self.assertEqual(0.0, index.information_content(NS + "Missing"))
+
+    def test_the_only_class_of_an_ontology_is_specific(self):
+        index = ClassRelationIndex(make_source("ex:A a owl:Class ."))
+
+        self.assertEqual(1.0, index.information_content(NS + "A"))
 
 
 class TypeRelationsTest(unittest.TestCase):

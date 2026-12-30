@@ -858,17 +858,41 @@ class WorkflowGUI:
         )
         return source, catalog, check
 
-    def _load_ontology_path(self, path, *, force=False) -> None:
-        if self.busy:
-            return
-
+    def _active_population_window(self) -> OntologyWindow | None:
+        """Fereastra de populare, cât timp este deschisă."""
         window = self.ontology_window
-        if window is not None and window.winfo_exists():
-            self.status_var.set(
-                "Închide fereastra de populare înainte "
-                "de reîncărcarea ontologiei."
+        if window is None or not window.winfo_exists():
+            return None
+        return window
+
+    def _change_blocker(self) -> str:
+        """De ce nu se pot schimba acum sesiunea și ontologia; altfel "".
+
+        Popularea lucrează pe o copie a sesiunii. Dacă observațiile sau
+        ontologia s-ar schimba între timp, grafurile primite ar fi refuzate.
+        """
+        if self.busy:
+            return "O operație este în desfășurare."
+        if self._active_population_window() is not None:
+            return (
+                "Închide fereastra de populare înainte de a schimba "
+                "imaginile, descrierile sau ontologia."
             )
+        return ""
+
+    def _change_refused(self) -> bool:
+        blocker = self._change_blocker()
+        if not blocker:
+            return False
+
+        self.status_var.set(blocker)
+        window = self._active_population_window()
+        if window is not None:
             window.winfo_toplevel().lift()
+        return True
+
+    def _load_ontology_path(self, path, *, force=False) -> None:
+        if self._change_refused():
             return
 
         engine = self.ontology_engine_var.get()
@@ -943,8 +967,9 @@ class WorkflowGUI:
         })
 
     def _description_blocker(self):
-        if self.busy:
-            return "O operație este în desfășurare."
+        blocker = self._change_blocker()
+        if blocker:
+            return blocker
 
         blocker = self._ontology_blocker(
             required=self.use_ontology_var.get()
@@ -1004,28 +1029,34 @@ class WorkflowGUI:
         return ""
 
     def _sync_controls(self):
+        locked = bool(self._change_blocker())
         for control in self.controls:
-            control.configure(state="disabled" if self.busy else "normal")
+            control.configure(state="disabled" if locked else "normal")
 
-        selection_state = "disabled" if self.busy else "readonly"
+        selection_state = "disabled" if locked else "readonly"
 
         self.provider_combo.configure(state=selection_state)
         self.batch_size_combo.configure(state=selection_state)
-        self.format_combo.configure(state="disabled" if self.busy else "readonly")
+        self.format_combo.configure(state=selection_state)
         self.ontology_engine_combo.configure(
             state=selection_state
         )
         self.reload_ontology_button.configure(
             state=(
                 "normal"
-                if not self.busy and self.ontology_path
+                if not locked and self.ontology_path
                 else "disabled"
             )
         )
         count = sum(state.selected for state in self.session.frames) if self.session else 0
+        continue_text = "Selectează imagini pentru a continua"
+        if count:
+            continue_text = f"Continuă cu {count} imagini"
+        if self._active_population_window() is not None:
+            continue_text = "Închide fereastra de populare pentru a continua"
         self.continue_button.configure(
-            state="normal" if count and not self.busy else "disabled",
-            text=f"Continuă cu {count} imagini" if count else "Selectează imagini pentru a continua",
+            state="normal" if count and not locked else "disabled",
+            text=continue_text,
         )
         if self.use_ontology_var.get() or self.ontology_path is not None:
             if not self.ontology_panel.winfo_manager():
@@ -1067,7 +1098,7 @@ class WorkflowGUI:
         self.generate_context_button.configure(
             state=(
                 "normal"
-                if not self.busy
+                if not locked
                    and not self._ontology_blocker(required=True)
                    and self.namespace_var.get().strip()
                 else "disabled"
@@ -1080,10 +1111,10 @@ class WorkflowGUI:
             state="normal" if self.busy in {"extraction", "description"}
             and not self.cancel_event.is_set() else "disabled"
         )
-        self.gallery.set_enabled(not self.busy)
+        self.gallery.set_enabled(not locked)
 
     def _generate_context(self):
-        if self.busy:
+        if self._change_refused():
             return
 
         blocker = self._ontology_blocker(required=True)
@@ -1156,7 +1187,7 @@ class WorkflowGUI:
             self.output_var.set(path)
 
     def _choose_images(self):
-        if self.busy:
+        if self._change_refused():
             return
 
         filenames = filedialog.askopenfilenames(
@@ -1215,7 +1246,7 @@ class WorkflowGUI:
         threading.Thread(target=work, daemon=False).start()
 
     def _extract(self):
-        if self.busy:
+        if self._change_refused():
             return
         try:
             if (
@@ -1314,7 +1345,7 @@ class WorkflowGUI:
         self._launch("extraction", operation)
 
     def _select(self, all_frames):
-        if self.busy or self.session is None:
+        if self.session is None or self._change_refused():
             return
 
         self.gallery.set_selected(
@@ -1332,7 +1363,7 @@ class WorkflowGUI:
             if state.selected
         }
 
-        if self.busy:
+        if self._change_blocker():
             self.gallery.set_selected(old)
             return
 
@@ -2391,8 +2422,8 @@ class WorkflowGUI:
         if not self._can_open_ontology():
             return
 
-        existing = self.ontology_window
-        if existing is not None and existing.winfo_exists():
+        existing = self._active_population_window()
+        if existing is not None:
             existing.winfo_toplevel().lift()
             return
 
@@ -2466,9 +2497,14 @@ class WorkflowGUI:
         if self.ontology_path is not None:
             window.ontology_path.set(str(self.ontology_path))
 
+        def close() -> None:
+            window.close()
+            self._sync_controls()
+
         window.pack(fill="both", expand=True)
-        dialog.protocol("WM_DELETE_WINDOW", window.close)
+        dialog.protocol("WM_DELETE_WINDOW", close)
         self.ontology_window = window
+        self._sync_controls()
 
     def _save(self):
         if self.busy or self.session is None:
@@ -2522,12 +2558,8 @@ class WorkflowGUI:
             )
             return
 
-        population = self.ontology_window
-        if (
-            population is not None
-            and population.winfo_exists()
-            and population.busy
-        ):
+        population = self._active_population_window()
+        if population is not None and population.busy:
             population.winfo_toplevel().lift()
             messagebox.showinfo(
                 "Populare în desfășurare",

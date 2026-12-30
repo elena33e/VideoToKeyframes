@@ -10,8 +10,9 @@ Diferențe față de articol, impuse de graful produs din cadre:
   nu calea întreagă; aceeași informație găsită pe căi diferite în două
   cadre ajunge în același slot;
 - tipul direct al apariției este un slot comparat, ca în HMatch 2.0;
-  el nu identifică (pondere 0) când clasa are subclase numite în
-  ontologie sau când alt obiect din cadru i se potrivește la fel de bine;
+  el nu identifică (pondere 0) când clasa este prea generală, după
+  conținutul ei informațional (Seco et al., 2004), sau când alt obiect
+  din cadru i se potrivește la fel de bine;
 - strategia este cea optimistă: un slot valorizat la o singură apariție
   nu intră în calcul;
 - ponderile și pragul t nu sunt calibrate: sunt valori implicite;
@@ -46,6 +47,8 @@ class ScoringSettings:
     threshold: float = 0.75
     type_weight: float = 1.0
     slot_weight: float = 0.5
+    # Conținutul informațional de la care clasa spune ceva despre obiect
+    minimum_type_specificity: float = 0.65
     weights_by_predicate: Mapping[URIRef, float] = field(default_factory=dict)
     max_depth: int = 2
 
@@ -229,11 +232,9 @@ def iter_appearance_scores(
 
     @cache
     def is_specific(class_iri: URIRef) -> bool:
-        """O clasă cu subclase numite în ontologie denumește o categorie."""
-        for subclass in schema.subjects(RDFS.subClassOf, class_iri):
-            if isinstance(subclass, URIRef) and subclass != class_iri:
-                return False
-        return True
+        """O clasă prea generală denumește o categorie, nu un obiect."""
+        specificity = class_relations.information_content(str(class_iri))
+        return specificity >= settings.minimum_type_specificity
 
     def has_specific_type(occurrence: MatchOccurrence) -> bool:
         for class_iri in occurrence.classes:

@@ -500,8 +500,11 @@ class PopulationContextGUITest(unittest.TestCase):
             (None, None, None, None)
         ))
 
+        # Interfața blochează descrierea cât este deschisă fereastra.
+        # Aici ocolim blocarea, ca să verificăm și protecția contextului.
         self.app.regenerate_var.set(True)
-        self.base.run_description()
+        with patch.object(self.app, "ontology_window", None):
+            self.base.run_description()
 
         self.finish_generation()
 

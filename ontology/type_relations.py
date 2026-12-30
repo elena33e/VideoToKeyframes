@@ -1,5 +1,6 @@
 """Relații între clase numite, fără decizii despre identitatea obiectelor."""
 
+import math
 import re
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -150,6 +151,7 @@ class ClassRelationIndex:
         }
 
         self._disjoint = frozenset(disjoint)
+        self._descendant_counts: dict[str, int] | None = None
 
         if ignored:
             self._warnings += (
@@ -183,6 +185,51 @@ class ClassRelationIndex:
                     )
 
         return None
+
+    def _reachable(self, start: str) -> set[str]:
+        """Clasa însăși și toate clasele la care duc căile ei."""
+        found = {start}
+        pending = [start]
+        while pending:
+            node = pending.pop()
+            for step in self._edges.get(node, ()):
+                if step.end not in found:
+                    found.add(step.end)
+                    pending.append(step.end)
+        return found
+
+    def _count_descendants(self) -> dict[str, int]:
+        """Numărul descendenților; clasele echivalente nu se numără."""
+        reachable = {}
+        counts = {}
+        for class_iri in self._classes:
+            reachable[class_iri] = self._reachable(class_iri)
+            counts[class_iri] = 0
+
+        for class_iri, ancestors in reachable.items():
+            for ancestor in ancestors:
+                if class_iri not in reachable[ancestor]:
+                    counts[ancestor] += 1
+        return counts
+
+    def information_content(self, class_iri: str) -> float:
+        """Cât de specifică este clasa: 1 fără descendenți, spre 0 la rădăcină.
+
+        Conținutul informațional intrinsec (Seco et al., 2004):
+        1 - log(descendenți + 1) / log(numărul claselor).
+        O clasă necunoscută ontologiei primește 0.
+        """
+        if class_iri not in self._classes:
+            return 0.0
+
+        total = len(self._classes)
+        if total < 2:
+            return 1.0
+
+        if self._descendant_counts is None:
+            self._descendant_counts = self._count_descendants()
+        descendants = self._descendant_counts[class_iri]
+        return 1.0 - math.log(descendants + 1) / math.log(total)
 
     def inspect(
         self,

@@ -46,6 +46,7 @@ from evaluation.report import (
 from ontology.catalog import load_ontology_with_source
 from ontology.names import local_name
 from session_context.persistence import load_session_context
+from session_context.identity.clip_matching.scoring import ScoringSettings
 
 
 # Aceleași valori ca CLIP_MINIMUM_SCORE și CLIP_MINIMUM_COVERAGE
@@ -223,6 +224,9 @@ def main() -> None:
             "minimum_score": arguments.min_score,
             "minimum_coverage": arguments.min_coverage,
             "scoring": "ScoringSettings implicite (necalibrate)",
+            "minimum_type_specificity": (
+                ScoringSettings().minimum_type_specificity
+            ),
             "existing_decisions": "neincluse",
         },
         group_views,
