@@ -45,10 +45,7 @@ from ontology_population.review import (
     ReviewFrame
 )
 from ontology_population.population_graphs import populated_analysis_ids
-from ontology_population.session import (
-    frames_to_populate,
-    iter_population_reports,
-)
+from ontology_population.session import iter_population_reports
 from ontology.reader import OntologySource
 from ontology.loader import load_ontology_source
 from reasoning.cache import ReasoningCache
@@ -86,6 +83,7 @@ from gui.ontology.clip_match_result import (
     separated_group_text,
 )
 from rdflib import URIRef
+from gui.ontology.frame_choice import FrameChoiceList, frame_choices
 from gui.ontology.group_choice import ask_target_group
 from session_context.identity.resolution.confirmation import (
     PreparedClipMatchConfirmation,
@@ -559,19 +557,32 @@ class OntologyWindow(ttk.Frame):
             )
 
 
+        # Un export ales din fișier nu este încă citit, deci nu are listă.
+        self.frame_choices: FrameChoiceList | None = None
+        if session_data is not None:
+            self.frame_choices = FrameChoiceList(
+                form,
+                frame_choices(session_data),
+                on_change=self._refresh_action_buttons,
+            )
+            self.frame_choices.grid(
+                row=6, column=0, columnspan=3, sticky="nsew", pady=(8, 0),
+            )
+            form.rowconfigure(6, weight=1)
+
         self.generate_button = ttk.Button(
             form,
-            text="Generează pentru cadrele nepopulate",
+            text="Generează pentru cadrele bifate",
             command=self._start,
         )
         self.generate_button.grid(
-            row=6,
+            row=7,
             column=1,
             sticky="e",
             pady=12,
         )
         self._status_label(form).grid(
-            row=7, column=0, columnspan=3, sticky="ew",
+            row=8, column=0, columnspan=3, sticky="ew",
         )
         self._set_default_model()
         if self.verified_ontology is not None:
@@ -737,12 +748,11 @@ class OntologyWindow(ttk.Frame):
         if self.session_data is None:
             return bool(self.session_path.get().strip())
 
-        populated = self._populated_analyses()
-        if populated and self.review is None:
+        if self._populated_analyses() and self.review is None:
             # Grafurile din context provin din altă ontologie.
             return False
 
-        return bool(frames_to_populate(self.session_data, populated))
+        return bool(self.frame_choices.chosen())
 
     def _open_review(
             self,
@@ -791,9 +801,14 @@ class OntologyWindow(ttk.Frame):
         entries = population.frames_for(context, source)
         self._open_review(entries, source, self.reasoner.get())
         self.tabs.tab(self.clip_tab, state="normal")
-        self.status.set(
-            f"{len(entries)} grafuri populate anterior în această sesiune."
-        )
+        message = f"{len(entries)} grafuri populate anterior în această sesiune."
+        remaining = len(self.frame_choices.remaining())
+        if remaining:
+            message += (
+                f" Cadre nepopulate: {remaining}. "
+                "Le poți genera din fila „Populare”."
+            )
+        self.status.set(message)
 
     def _allowed_choices(
             self,
@@ -827,6 +842,11 @@ class OntologyWindow(ttk.Frame):
     def _refresh_action_buttons(self, *_args) -> None:
         idle = not self.busy
         state = "normal" if idle else "disabled"
+
+        if self.frame_choices is not None:
+            self.frame_choices.refresh(
+                self._populated_analyses(), enabled=idle,
+            )
 
         self.verify_ontology_button.configure(state=state)
         self.force_ontology_button.configure(state=state)
@@ -1003,19 +1023,19 @@ class OntologyWindow(ttk.Frame):
             self._set_status(BUSY_MESSAGE, STATUS_WARNING)
             return
 
+        source = self.session_data
         if not self._can_populate():
-            self.status.set(
-                "Nu există cadre selectate, descrise și încă nepopulate."
-            )
+            message = "Bifează cel puțin un cadru nepopulat."
+            if source is None:
+                message = "Alege exportul sesiunii."
+            self.status.set(message)
             return
 
-        source = self.session_data
+        analysis_ids = None
         if source is None:
-            session_path = self.session_path.get().strip()
-            if not session_path:
-                self.status.set("Alege exportul sesiunii.")
-                return
-            source = Path(session_path)
+            source = Path(self.session_path.get().strip())
+        else:
+            analysis_ids = self.frame_choices.chosen()
 
         model = self.model.get().strip()
         if not model:
@@ -1062,6 +1082,7 @@ class OntologyWindow(ttk.Frame):
             target=self._generate, args=args,
             kwargs={
                 "engine": engine,
+                "analysis_ids": analysis_ids,
             },
         ).start()
         self.poll_id = self.after(80, self._poll)
@@ -1142,6 +1163,7 @@ class OntologyWindow(ttk.Frame):
             context: SessionContext | None = None,
             *,
             engine: str = "hermit",
+            analysis_ids: frozenset[str] | None = None,
     ) -> None:
         run_started = time.perf_counter()  # MASURARE
         llm_total = 0.0  # MASURARE
@@ -1193,6 +1215,7 @@ class OntologyWindow(ttk.Frame):
                 requested_model=model,
                 batch_size=batch_size,
                 context=context,
+                analysis_ids=analysis_ids,
             )
 
             _log_timp(  # MASURARE
@@ -2391,6 +2414,7 @@ class OntologyWindow(ttk.Frame):
                 self.review.add_frames(entries)
 
             self._record_report(ontology_source, entries)
+            self._refresh_action_buttons()
             self.review.set_automatic_pending(
                 frame.analysis_id for frame in frames
             )

@@ -157,6 +157,25 @@ def _restore_reasoning(
     return check
 
 
+def frame_image_paths(session: dict[str, Any]) -> dict[str, Path]:
+    """Calea imaginii fiecărui cadru, importat sau extras din video."""
+    image_paths = {}
+    for frame in session["imported_frames"]:
+        image_paths[frame["frame_id"]] = Path(frame["image_path"])
+
+    extraction = session.get("extraction")
+    if extraction is None:
+        return image_paths
+
+    output_dir = Path(extraction["output_dir"])
+    for scene in extraction["scenes"]:
+        if scene["status"] != "success":
+            continue
+        for frame in scene["frames"]:
+            image_paths[frame["frame_id"]] = output_dir / frame["image_path"]
+    return image_paths
+
+
 def build_review_frames(
     session: dict[str, Any],
     report: dict[str, Any],
@@ -217,18 +236,7 @@ def build_review_frames(
         for frame in session["frames"]
         if (observation := frame["observation"]) is not None
     }
-    image_paths = {
-        frame["frame_id"]: Path(frame["image_path"])
-        for frame in session["imported_frames"]
-    }
-    if (extraction := session.get("extraction")) is not None:
-        output_dir = Path(extraction["output_dir"])
-        image_paths.update({
-            frame["frame_id"]: output_dir / frame["image_path"]
-            for scene in extraction["scenes"]
-            if scene["status"] == "success"
-            for frame in scene["frames"]
-        })
+    image_paths = frame_image_paths(session)
 
     sources = report["sources"]
     graphs = report["graphs"]

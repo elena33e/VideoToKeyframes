@@ -1417,17 +1417,18 @@ class WorkflowGUI:
         self._refresh_result_list()
 
     def _refresh_result_list(self):
-        """Afișează numai cadrele selectate, fără să modifice observațiile."""
+        """Afișează cadrele selectate și pe cele deja descrise."""
         states = {
             state.frame_id: state
             for state in self.session.frames
         } if self.session else {}
 
-        visible_ids = [
-            frame.frame_id
-            for frame in self.session.keyframes
-            if states[frame.frame_id].selected
-        ] if self.session else []
+        visible_ids = []
+        if self.session is not None:
+            for frame in self.session.keyframes:
+                state = states[frame.frame_id]
+                if state.selected or state.observation is not None:
+                    visible_ids.append(frame.frame_id)
 
         visible = set(visible_ids)
 
@@ -2380,8 +2381,7 @@ class WorkflowGUI:
                 and not self._ontology_blocker(required=True)
                 and self.session is not None
                 and any(
-            frame.selected
-            and frame.description_status == "completed"
+            frame.description_status == "completed"
             and frame.observation is not None
             for frame in self.session.frames
         )

@@ -1,7 +1,8 @@
 """Popularea reluată și fereastra redeschisă în aceeași sesiune.
 
-Fiecare cadru se populează o singură dată, iar la redeschidere revizia se
-reface cu editările și verificările ei. LLM-ul și reasonerul sunt simulate.
+Cadrele se aleg din lista filei „Populare” și se populează o singură dată,
+iar la redeschidere revizia se reface cu editările și verificările ei.
+LLM-ul și reasonerul sunt simulate.
 """
 
 import unittest
@@ -44,10 +45,26 @@ class PopulationResumeTest(unittest.TestCase):
     def window(self):
         return self.fixture.window
 
-    def select(self, *frame_ids):
-        """Bifează exact cadrele date, ca în pasul de selectare."""
+    def select_for_description(self, *frame_ids):
+        """Bifează exact cadrele date în pasul 2 al aplicației."""
         self.app.gallery.set_selected(frame_ids)
         self.app._selection_changed()
+
+    def analysis_id(self, frame_id):
+        for state in self.app.session.frames:
+            if state.frame_id == frame_id:
+                return state.observation.analysis_id
+        self.fail(f"Cadru necunoscut: {frame_id}")
+
+    def choose(self, *frame_ids):
+        """Lasă bifate numai cadrele date în lista filei „Populare”."""
+        choices = self.window.frame_choices
+        choices.set_all(False)
+        for frame_id in frame_ids:
+            choices.toggle(self.analysis_id(frame_id))
+
+    def chosen(self):
+        return self.window.frame_choices.chosen()
 
     def reopen(self):
         self.window.close()
@@ -62,8 +79,7 @@ class PopulationResumeTest(unittest.TestCase):
         self.assertEqual([], self.window.context_errors)
 
     def populate_only_the_first(self):
-        self.select(self.first)
-        self.reopen()
+        self.choose(self.first)
         self.populate()
 
     def button_state(self):
@@ -87,9 +103,10 @@ class PopulationResumeTest(unittest.TestCase):
         self.populate_only_the_first()
         self.assertEqual([self.first], self.review_frame_ids())
 
-        self.select(self.first, self.second)
         self.reopen()
         self.assertEqual("normal", self.button_state())
+        self.assertEqual({self.analysis_id(self.second)}, self.chosen())
+        self.assertIn("Cadre nepopulate: 1", self.window.status.get())
 
         requests = self.fixture.fake.requests
         requests.clear()
@@ -118,7 +135,6 @@ class PopulationResumeTest(unittest.TestCase):
 
     def test_new_frames_join_the_existing_review(self):
         self.populate_only_the_first()
-        self.select(self.first, self.second)
         self.reopen()
         review = self.window.review
         self.fixture.select_source_individual(review)
@@ -183,19 +199,19 @@ class PopulationResumeTest(unittest.TestCase):
         self.window.close()
 
         # Numai al doilea cadru primește o analiză nouă.
-        self.select(self.second)
+        self.select_for_description(self.second)
         self.app.regenerate_var.set(True)
         with patch.dict(
             workflow_fixtures.OBSERVATION, {"entities": [ENTITY]},
         ):
             self.fixture.base.run_description()
 
-        self.select(self.first, self.second)
         self.reopen()
 
         self.assertIsNone(self.window.review)
         self.assertIsNone(self.window.session_context)
         self.assertEqual("normal", self.button_state())
+        self.assertEqual(2, len(self.chosen()))
 
         new_context = self.app._get_identity_context()
         self.assertIsNot(old_context, new_context)
@@ -220,12 +236,60 @@ class PopulationResumeTest(unittest.TestCase):
         }
 
         # Al doilea cadru este nepopulat, dar ar amesteca două ontologii.
-        self.select(self.first, self.second)
         self.reopen()
 
         self.assertIsNone(self.window.review)
+        self.assertEqual({self.analysis_id(self.second)}, self.chosen())
         self.assertEqual("disabled", self.button_state())
         self.assertIn("altă ontologie", self.window.status.get())
+
+    def test_only_the_checked_frames_are_sent(self):
+        self.choose(self.second)
+        expected = {self.analysis_id(self.second)}
+
+        with patch("gui.ontology.window.Thread") as thread:
+            self.window._start()
+        options = thread.call_args.kwargs["kwargs"]
+        self.assertEqual(expected, options["analysis_ids"])
+
+        requests = self.fixture.fake.requests
+        requests.clear()
+        self.populate()
+
+        self.assertEqual(1, len(requests))
+        self.assertEqual(1, len(requests[0]["observations"]))
+        self.assertEqual([self.second], self.review_frame_ids())
+
+    def test_an_unchecked_frame_stays_unchecked_after_a_population(self):
+        self.populate_only_the_first()
+        second = self.analysis_id(self.second)
+
+        self.assertEqual({second}, self.window.frame_choices.remaining())
+        self.assertEqual(frozenset(), self.chosen())
+        self.assertEqual("disabled", self.button_state())
+
+        self.window.frame_choices.toggle(second)
+        self.assertEqual({second}, self.chosen())
+        self.assertEqual("normal", self.button_state())
+
+    def test_a_populated_frame_cannot_be_checked_again(self):
+        self.populate_only_the_first()
+        choices = self.window.frame_choices
+
+        choices.toggle(self.analysis_id(self.first))
+        self.assertEqual(frozenset(), self.chosen())
+
+        choices.set_all(True)
+        self.assertEqual({self.analysis_id(self.second)}, self.chosen())
+
+    def test_unticking_in_step_two_keeps_the_described_frames(self):
+        self.select_for_description()
+
+        self.assertEqual(2, len(self.app.result_tree.get_children()))
+        self.assertTrue(self.app._can_open_ontology())
+
+        self.reopen()
+        self.assertEqual(2, len(self.chosen()))
 
 
 if __name__ == "__main__":
