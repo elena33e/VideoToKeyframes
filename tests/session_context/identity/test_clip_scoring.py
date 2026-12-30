@@ -1,11 +1,14 @@
 """Scorul de clip: IA cu strategie optimistă, tip comparat și gardă de tip."""
 
 import unittest
+from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from rdflib import Graph, Literal, RDF, RDFS, URIRef
 
+from ontology.reader import OntologySource
 from session_context.identity.clip_matching.matcher import MatchOccurrence
 from session_context.identity.clip_matching.scoring import (
     ScoringSettings,
@@ -40,10 +43,14 @@ def occurrence(name, frame_id, class_iri):
 
 
 class FakeClassRelationIndex:
-    """Cunoaște doar relațiile din ontology_source.relations."""
+    """Cunoaște doar relațiile și specificitățile din ontology_source."""
 
     def __init__(self, ontology_source):
         self.relations = ontology_source.relations
+        self.specificity = ontology_source.specificity
+
+    def information_content(self, class_iri):
+        return self.specificity.get(class_iri, 1.0)
 
     def inspect(self, left_class, right_class):
         left_to_right = None
@@ -63,14 +70,21 @@ class FakeClassRelationIndex:
         )
 
 
-def make_source(subclass_pairs=()):
-    """Ontologie minimă: subclass_pairs sunt (subclasă, superclasă)."""
+def make_source(subclass_pairs=(), specificity=None):
+    """Ontologie minimă: subclass_pairs sunt (subclasă, superclasă).
+
+    O clasă absentă din specificity este considerată cea mai specifică.
+    """
     schema = Graph()
     relations = {}
     for subclass, superclass in subclass_pairs:
         schema.add((subclass, RDFS.subClassOf, superclass))
         relations[(str(subclass), str(superclass))] = ("step",)
-    return SimpleNamespace(effective_graph=schema, relations=relations)
+    return SimpleNamespace(
+        effective_graph=schema,
+        relations=relations,
+        specificity=specificity or {},
+    )
 
 
 class ClipScoringTest(unittest.TestCase):
@@ -103,13 +117,32 @@ class ClipScoringTest(unittest.TestCase):
     def test_generic_class_does_not_identify(self):
         left = occurrence("a", "frame-1", PHYSICAL)
         right = occurrence("b", "frame-2", PHYSICAL)
-        source = make_source([(EGG, PHYSICAL)])
+        source = make_source(
+            [(EGG, PHYSICAL)], specificity={str(PHYSICAL): 0.3},
+        )
 
         items = self.score([left, right], Graph(), source)
 
         self.assertEqual(len(items), 1)
         self.assertIsNone(items[0].score)
         self.assertEqual(items[0].coverage, 0.0)
+
+    def test_the_specificity_limit_decides_if_the_type_counts(self):
+        left = occurrence("a", "frame-1", VESSEL)
+        right = occurrence("b", "frame-2", VESSEL)
+        source = make_source(specificity={str(VESSEL): 0.7})
+
+        at_limit = self.score(
+            [left, right], Graph(), source,
+            ScoringSettings(minimum_type_specificity=0.7),
+        )
+        above = self.score(
+            [left, right], Graph(), source,
+            ScoringSettings(minimum_type_specificity=0.8),
+        )
+
+        self.assertEqual(at_limit[0].score, 1.0)
+        self.assertIsNone(above[0].score)
 
     def test_two_look_alikes_in_one_frame_do_not_identify(self):
         left_one = occurrence("a1", "frame-1", VESSEL)
@@ -204,6 +237,52 @@ class ClipScoringTest(unittest.TestCase):
         # Jaccard = 0.5: sub pragul 0.75, la pragul 0.50 se potrivește.
         self.assertAlmostEqual(strict[0].score, 2.0 / 3.0)
         self.assertEqual(loose[0].score, 1.0)
+
+
+CRAFT_ONTOLOGY = """
+@prefix ex: <https://example.test/scoring#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:Artifact a owl:Class .
+ex:Yarn a owl:Class ; rdfs:subClassOf ex:Artifact .
+ex:YarnSegment a owl:Class ; rdfs:subClassOf ex:Yarn .
+ex:Hook a owl:Class ; rdfs:subClassOf ex:Artifact .
+ex:Needle a owl:Class ; rdfs:subClassOf ex:Artifact .
+ex:Scissors a owl:Class ; rdfs:subClassOf ex:Artifact .
+ex:Marker a owl:Class ; rdfs:subClassOf ex:Artifact .
+ex:Person a owl:Class .
+ex:Activity a owl:Class .
+ex:Role a owl:Class .
+"""
+
+
+class ClassSpecificityTest(unittest.TestCase):
+    """Specificitatea calculată din ierarhie, fără index simulat."""
+
+    def setUp(self):
+        self.source = OntologySource(
+            path=Path("craft.ttl").resolve(),
+            graph=Graph().parse(data=CRAFT_ONTOLOGY, format="turtle"),
+            rdf_format="turtle",
+            source_sha256=sha256(CRAFT_ONTOLOGY.encode("utf-8")).hexdigest(),
+        )
+
+    def score_of(self, class_iri):
+        left = occurrence("a", "frame-1", class_iri)
+        right = occurrence("b", "frame-2", class_iri)
+        items = list(iter_appearance_scores(
+            (left, right), Graph(), self.source,
+        ))
+        self.assertEqual(len(items), 1)
+        return items[0].score
+
+    def test_one_subclass_does_not_make_a_class_too_general(self):
+        # La croșetat, Yarn are numai subclasa Yarn_Segment.
+        self.assertEqual(self.score_of(iri("Yarn")), 1.0)
+
+    def test_a_class_with_many_descendants_does_not_identify(self):
+        self.assertIsNone(self.score_of(iri("Artifact")))
 
 
 if __name__ == "__main__":
