@@ -290,7 +290,7 @@ class OntologyWindow(ttk.Frame):
         self.poll_id: str | None = None
         self.session_path = tk.StringVar(master=self)
         self.ontology_path = tk.StringVar(master=self)
-        self.provider = tk.StringVar(master=self, value="openai")
+        self.provider = tk.StringVar(master=self, value=next(iter(PROVIDERS)))
         self.model = tk.StringVar(master=self)
         self.batch_size = tk.StringVar(master=self, value=str(MAX_BATCH_SIZE))
         self.reasoner = tk.StringVar(master=self, value=engine)

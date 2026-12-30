@@ -37,9 +37,16 @@ from gui.formatting import observation_text
 from interpretation.config import (
     DEFAULT_LANGUAGE,
     DEFAULT_DOMAIN_CONTEXT,
+    DEFAULT_MIN_REQUEST_INTERVAL_SECONDS,
 )
 from interpretation.contracts import MAX_GROUP_SIZE
 from workflow.jsonld import session_to_jsonld
+from workflow.replay import (
+    REPLAY_PROVIDER,
+    RecordedRun,
+    ReplayDescriptionStrategy,
+    ReplayPopulationClient,
+)
 
 from rdflib import URIRef
 
@@ -62,7 +69,11 @@ from ontology_population.population_graphs import (
     record_population_revision,
 )
 from ontology.context import build_context_from_source
-from gui.ontology.window import OntologyWindow, ontology_description
+from gui.ontology.window import (
+    PROVIDERS,
+    OntologyWindow,
+    ontology_description,
+)
 from reasoning.cache import ReasoningCache
 from reasoning.store import OntologyCheckStore
 from reasoning.service import ENGINES
@@ -100,9 +111,12 @@ class WorkflowGUI:
         initial_provider,
         output_dir,
         evaluation_mode=False,
+        recorded_run: RecordedRun | None = None,
     ):
         self.root = root
         self.evaluation_mode = evaluation_mode
+        # Rularea salvată care ține locul apelurilor LLM (--redare).
+        self.recorded_run = recorded_run
         self.annotation_dir = Path(output_dir) / ANNOTATION_FOLDER
 
         if initial_provider not in {"gemini", "openrouter", "openai"}:
@@ -176,6 +190,8 @@ class WorkflowGUI:
         title = "Video → keyframes → descrieri"
         if self.evaluation_mode:
             title = title + " · mod evaluare"
+        if self.recorded_run is not None:
+            title = title + " · redare, fără apeluri LLM"
         root.title(title)
         root.geometry("1250x850")
         root.minsize(1050, 720)
@@ -996,7 +1012,10 @@ class WorkflowGUI:
         if provider not in key_names:
             return "Selectează un furnizor valid."
 
-        if not self.api_keys.get(provider, "").strip():
+        if (
+                self.recorded_run is None
+                and not self.api_keys.get(provider, "").strip()
+        ):
             return (
                 f"Lipsește cheia pentru {provider}. "
                 f"Configurează {key_names[provider]} "
@@ -1759,11 +1778,16 @@ class WorkflowGUI:
                 ),
             )
 
-            strategy = create_strategy(
-                provider,
-                api_key=api_key,
-                model=model,
-            )
+            if self.recorded_run is not None:
+                strategy = ReplayDescriptionStrategy(self.recorded_run)
+                request_interval = 0.0
+            else:
+                strategy = create_strategy(
+                    provider,
+                    api_key=api_key,
+                    model=model,
+                )
+                request_interval = DEFAULT_MIN_REQUEST_INTERVAL_SECONDS
 
             service = BatchInterpretationService(
                 strategy=strategy,
@@ -1789,6 +1813,7 @@ class WorkflowGUI:
                     snapshot,
                     service,
                     batch_size=batch_size,
+                    min_interval_seconds=request_interval,
                     regenerate=regenerate,
                     use_previous_group_context=False,
                     cancel_event=cancel,
@@ -2594,7 +2619,17 @@ def launch_workflow_gui(
     initial_provider,
     output_dir,
     evaluation_mode=False,
+    recorded_run: RecordedRun | None = None,
 ):
+    if recorded_run is not None:
+        # Rămâne un singur furnizor, ca să nu poată porni un apel real.
+        PROVIDERS.clear()
+        PROVIDERS[REPLAY_PROVIDER] = (
+            REPLAY_PROVIDER.upper(),
+            REPLAY_PROVIDER,
+            lambda **_: ReplayPopulationClient(recorded_run),
+        )
+
     root = tk.Tk()
 
     WorkflowGUI(
@@ -2604,6 +2639,7 @@ def launch_workflow_gui(
         initial_provider=initial_provider,
         output_dir=output_dir,
         evaluation_mode=evaluation_mode,
+        recorded_run=recorded_run,
     )
 
     root.mainloop()
