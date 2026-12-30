@@ -65,7 +65,10 @@ class ClipTabStateTest(unittest.TestCase):
         frames = [SimpleNamespace(analysis_id="f1")]
         payload = (frames, {"raport": 1}, object(), "hermit")
         review_class = Mock(return_value=review)
-        with patch("gui.ontology.window.OntologyReview", review_class):
+        with (
+            patch("gui.ontology.window.OntologyReview", review_class),
+            patch("gui.ontology.window.PopulatedFrame"),
+        ):
             self.poll_event("batch", payload)
 
     def test_the_tab_is_disabled_in_a_new_window(self):

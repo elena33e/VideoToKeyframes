@@ -1,6 +1,6 @@
 """Popularea observațiilor selectate dintr-un export de sesiune."""
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import asdict
 from typing import Any
 
@@ -19,6 +19,7 @@ from session_context.graph import (
 )
 from session_context.models import SessionContext
 from .bindings import source_id_from_occurrence
+from .population_graphs import populated_analysis_ids
 
 def _population_observation(saved: dict) -> PopulationObservation:
     source = saved["observation"]
@@ -83,6 +84,17 @@ def _population_observation(saved: dict) -> PopulationObservation:
         },
     )
 
+def described_frames(session: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cadrele cu observații finalizate, în ordinea din sesiune."""
+    described = []
+    for frame in session["frames"]:
+        if frame["description_status"] != "completed":
+            continue
+        if frame["observation"] is None:
+            continue
+        described.append(frame)
+    return described
+
 def iter_population_reports(
     session: dict[str, Any],
     *,
@@ -93,24 +105,17 @@ def iter_population_reports(
     batch_size: int = MAX_BATCH_SIZE,
     offset: int = 0,
     context: SessionContext | None = None,
+    analysis_ids: Collection[str] | None = None,
 ) -> Iterator[dict[str, Any]]:
+    """Populează cadrele descrise și încă nepopulate, pe loturi.
+
+    analysis_ids restrânge popularea la analizele alese; fără el se iau
+    toate cadrele rămase.
+    """
     if not 1 <= batch_size <= MAX_BATCH_SIZE:
         raise ValueError(f"Grupul trebuie să aibă între 1 și {MAX_BATCH_SIZE} cadre.")
     if offset < 0:
         raise ValueError("Offsetul trebuie să fie nenegativ.")
-
-    selected = [
-        frame for frame in session["frames"]
-        if frame["selected"]
-        and frame["description_status"] == "completed"
-        and frame["observation"] is not None
-    ][offset:]
-    if not selected:
-        raise ValueError("Nu există observații selectate și finalizate la offsetul cerut.")
-
-    analysis_ids = [frame["observation"]["analysis_id"] for frame in selected]
-    if len(analysis_ids) != len(set(analysis_ids)):
-        raise ValueError("Sesiunea conține ID-uri de analiză duplicate.")
 
     working_context = (
         context
@@ -125,6 +130,22 @@ def iter_population_reports(
     ):
         raise ValueError(
             "Contextul nu corespunde observațiilor sesiunii."
+        )
+
+    populated = populated_analysis_ids(working_context)
+    pending = []
+    for frame in described_frames(session):
+        analysis_id = frame["observation"]["analysis_id"]
+        if analysis_id in populated:
+            continue
+        if analysis_ids is not None and analysis_id not in analysis_ids:
+            continue
+        pending.append(frame)
+
+    selected = pending[offset:]
+    if not selected:
+        raise ValueError(
+            "Nu există cadre alese, descrise și încă nepopulate."
         )
 
     ontology_turtle = ontology_source.graph.serialize(format="turtle")

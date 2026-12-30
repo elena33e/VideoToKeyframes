@@ -11,8 +11,10 @@ from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 
 from ontology.reader import OntologySource
 from ontology_population.review import build_review_frames
-from ontology_population.revision import GraphRevision
-from ontology_population.state import prepare_population_state
+from ontology_population.state import (
+    PopulatedFrame,
+    prepare_population_state,
+)
 from reasoning.cache import ReasoningCache
 from session_context.graph import build_session_context, occurrence_frames
 from session_context.identity.abox import prepare_clip_abox
@@ -88,10 +90,11 @@ class ClipReasoningTest(unittest.TestCase):
             **asdict(populated),
         }
 
-        frames = build_review_frames(session, report)
-        revisions = {}
-        for frame in frames:
-            revisions[frame.analysis_id] = GraphRevision(frame.graph)
+        populated_frames = []
+        for frame in build_review_frames(session, report):
+            populated_frames.append(
+                PopulatedFrame.from_candidate(frame, self.source)
+            )
 
         frame_by_occurrence = occurrence_frames(self.context)
         self.graphs = {}
@@ -99,23 +102,24 @@ class ClipReasoningTest(unittest.TestCase):
         self.individuals = {}
         self.frame_ids = {}
         occurrences = []
-        for frame in frames:
+        for entry in populated_frames:
+            frame = entry.source
             occurrence = URIRef(frame.observation["entities"][0]["id"])
             individual = URIRef(frame.entity_iris_by_source_id["e1"])
-            graph = revisions[frame.analysis_id].graph
+            graph = entry.revision.graph
             graph.add((individual, RDF.type, ITEM))
 
             self.graphs[occurrence] = graph
-            self.revisions_by_occurrence[occurrence] = revisions[
-                frame.analysis_id
-            ]
+            self.revisions_by_occurrence[occurrence] = entry.revision
             self.individuals[occurrence] = individual
             self.frame_ids[occurrence] = frame_by_occurrence[occurrence]
             occurrences.append(occurrence)
 
         self.a, self.b, self.c, self.d = occurrences
         self.population = prepare_population_state(
-            frames, revisions, context=self.context, ontology_source=self.source,
+            populated_frames,
+            context=self.context,
+            ontology_source=self.source,
         )
         self.cache = Mock(spec=ReasoningCache)
         self.cache.verify.return_value = {"status": "consistent"}

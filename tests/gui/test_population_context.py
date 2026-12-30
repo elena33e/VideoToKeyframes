@@ -165,6 +165,7 @@ class PopulationContextGUITest(unittest.TestCase):
                 "test-model",
                 2,
                 snapshot_session_context(context),
+                analysis_ids=self.window.frame_choices.chosen(),
             )
 
         events = []

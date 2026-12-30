@@ -2,7 +2,6 @@
 
 import argparse
 import tkinter as tk
-from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -36,6 +35,7 @@ from tkinter import (
     ttk,
 )
 
+from ontology_population.state import PopulatedFrame
 from ontology_population.storage import save_review_report
 from ontology_population.bindings import source_id_from_occurrence
 from ontology.models import OntologyConcept
@@ -457,7 +457,7 @@ class OntologyReview(ttk.Frame):
     def __init__(
             self,
             parent: tk.Misc,
-            frames: list[ReviewFrame],
+            entries: Sequence[PopulatedFrame],
             *,
             ontology_source: OntologySource | None = None,
             reasoning_cache: ReasoningCache | None = None,
@@ -486,12 +486,11 @@ class OntologyReview(ttk.Frame):
         self.automatic_active_id: str | None = None
         self.reasoning_errors: dict[str, str] = {}
         self.reasoner = tk.StringVar(master=self, value="hermit")
-        self.frames: list[ReviewFrame] = []
+        self.entries: list[PopulatedFrame] = []
         self.individuals_by_row: dict[str, URIRef] = {}
 
         self.types_by_row: dict[str, URIRef] = {}
 
-        self.revisions: dict[str, GraphRevision] = {}
         self.relations_by_row: dict[str, Relation] = {}
 
         ttk.Label(self, text="Cadru").pack(anchor="w")
@@ -676,7 +675,7 @@ class OntologyReview(ttk.Frame):
 
         self.selector.bind("<<ComboboxSelected>>", self._show_frame)
         self.tree.bind("<<TreeviewSelect>>", self._show_individual)
-        self.add_frames(frames)
+        self.add_frames(entries)
 
     @property
     def reasoning_busy(self) -> bool:
@@ -707,15 +706,14 @@ class OntologyReview(ttk.Frame):
         self._refresh_reasoning()
 
     def _apply_check(self, analysis_id, check, error) -> None:
-        if analysis_id not in self.revisions:
+        for entry in self.entries:
+            if entry.source.analysis_id == analysis_id:
+                break
+        else:
             return
 
         if check is not None:
-            self.frames = [
-                replace(frame, reasoning=check)
-                if frame.analysis_id == analysis_id else frame
-                for frame in self.frames
-            ]
+            entry.record_reasoning(check)
             self.reasoning_errors.pop(analysis_id, None)
         else:
             self.reasoning_errors[analysis_id] = (
@@ -774,32 +772,35 @@ class OntologyReview(ttk.Frame):
                 parent=self,
             )
 
-    def add_frames(self, frames: list[ReviewFrame]) -> None:
-        first_load = not self.frames
-        self.frames.extend(frames)
+    @property
+    def frames(self) -> list[ReviewFrame]:
+        """Cadrele afișate, cu ultimul rezultat al verificării logice."""
+        frames = []
+        for entry in self.entries:
+            frames.append(entry.source)
+        return frames
+
+    @property
+    def revisions(self) -> dict[str, GraphRevision]:
+        """Reviziile cadrelor afișate, după analiză."""
+        revisions = {}
+        for entry in self.entries:
+            revisions[entry.source.analysis_id] = entry.revision
+        return revisions
+
+    def add_frames(self, entries: Sequence[PopulatedFrame]) -> None:
+        first_load = not self.entries
+        self.entries.extend(entries)
 
         if first_load:
-            for frame in frames:
-                if isinstance(frame.reasoning, dict):
-                    engine = frame.reasoning.get("engine")
+            for entry in entries:
+                reasoning = entry.source.reasoning
+                if isinstance(reasoning, dict):
+                    engine = reasoning.get("engine")
                     if engine in ENGINES:
                         self.reasoner.set(engine)
                         break
-        schema = (
-            self.ontology_source.effective_graph
-            if self.ontology_source is not None
-            else None
-        )
-        self.revisions.update({
-            frame.analysis_id: GraphRevision(
-                frame.graph,
-                allowed_classes=frozenset(
-                    URIRef(concept.iri) for concept in frame.ontology_classes
-                ),
-                ontology_graph=schema
-            )
-            for frame in frames
-        })
+
         self._update_frame_choices()
 
         if self.frames:
@@ -904,8 +905,7 @@ class OntologyReview(ttk.Frame):
         self._set_text(self.source_text, _source_text(frame.observation))
 
     def _current_revision(self) -> GraphRevision:
-        frame = self.frames[self.selector.current()]
-        return self.revisions[frame.analysis_id]
+        return self.entries[self.selector.current()].revision
 
     def _show_individual(self, _event=None) -> None:
         self._refresh_reasoning()
@@ -1220,7 +1220,7 @@ class OntologyReview(ttk.Frame):
             return
 
         frame = self.frames[self.selector.current()]
-        revision = self.revisions[frame.analysis_id]
+        revision = self._current_revision()
 
         summary, text, color = _reasoning_description(
             frame.reasoning,
@@ -1269,7 +1269,8 @@ class OntologyReview(ttk.Frame):
         }
         values = []
 
-        for index, frame in enumerate(self.frames, start=1):
+        for index, entry in enumerate(self.entries, start=1):
+            frame = entry.source
             if frame.analysis_id in {
                 self.checking_analysis_id,
                 self.automatic_active_id,
@@ -1283,7 +1284,7 @@ class OntologyReview(ttk.Frame):
                 label = "eroare tehnică"
 
             else:
-                revision = self.revisions[frame.analysis_id]
+                revision = entry.revision
                 state = reasoning_state(
                     frame.reasoning,
                     revision.graph,
@@ -1308,7 +1309,7 @@ class OntologyReview(ttk.Frame):
             return
 
         frame = self.frames[self.selector.current()]
-        revision = self.revisions[frame.analysis_id]
+        revision = self._current_revision()
 
         graph = Graph(identifier=revision.graph.identifier)
         graph += revision.graph
@@ -1384,7 +1385,11 @@ def main() -> None:
     root.title("Revizie ontologică")
     root.geometry("1000x650")
     root.minsize(700, 420)
-    OntologyReview(root, frames, ontology_source=ontology_source).pack(fill="both", expand=True)
+    entries = []
+    for frame in frames:
+        entries.append(PopulatedFrame.from_candidate(frame, ontology_source))
+
+    OntologyReview(root, entries, ontology_source=ontology_source).pack(fill="both", expand=True)
     root.mainloop()
 
 

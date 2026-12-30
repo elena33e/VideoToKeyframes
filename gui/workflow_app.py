@@ -66,9 +66,9 @@ from gui.ontology.window import OntologyWindow, ontology_description
 from reasoning.cache import ReasoningCache
 from reasoning.store import OntologyCheckStore
 from reasoning.service import ENGINES
-from ontology_population.review import ReviewFrame
 from ontology_population.revision import GraphRevision
 from ontology_population.state import (
+    PopulatedFrame,
     PopulationState,
     prepare_population_state,
 )
@@ -1417,17 +1417,18 @@ class WorkflowGUI:
         self._refresh_result_list()
 
     def _refresh_result_list(self):
-        """Afișează numai cadrele selectate, fără să modifice observațiile."""
+        """Afișează cadrele selectate și pe cele deja descrise."""
         states = {
             state.frame_id: state
             for state in self.session.frames
         } if self.session else {}
 
-        visible_ids = [
-            frame.frame_id
-            for frame in self.session.keyframes
-            if states[frame.frame_id].selected
-        ] if self.session else []
+        visible_ids = []
+        if self.session is not None:
+            for frame in self.session.keyframes:
+                state = states[frame.frame_id]
+                if state.selected or state.observation is not None:
+                    visible_ids.append(frame.frame_id)
 
         visible = set(visible_ids)
 
@@ -2260,15 +2261,13 @@ class WorkflowGUI:
     def _receive_population_report(
             self,
             ontology_source: OntologySource,
-            frames: list[ReviewFrame],
-            revisions: dict[str, GraphRevision],
+            entries: list[PopulatedFrame],
     ) -> SessionContext:
         """Pregătește starea populării și înregistrează grafurile grupului."""
         context = self._current_population_context()
 
         prepared_state = prepare_population_state(
-            frames,
-            revisions,
+            entries,
             context=context,
             ontology_source=ontology_source,
             previous=self.population_state,
@@ -2289,13 +2288,16 @@ class WorkflowGUI:
         previous_size = len(context.dataset)
 
         # Dacă înregistrarea eșuează, starea pregătită nu devine activă.
+        frames = []
+        for entry in entries:
+            frames.append(entry.source)
         record_population_frames(context, frames)
 
         self.session_context = context
         self.population_state = prepared_state
 
-        for revision in revisions.values():
-            revision.add_listener(self._revision_changed)
+        for entry in entries:
+            entry.revision.add_listener(self._revision_changed)
 
         if len(context.dataset) != previous_size:
             self._mark_context_changed()
@@ -2379,8 +2381,7 @@ class WorkflowGUI:
                 and not self._ontology_blocker(required=True)
                 and self.session is not None
                 and any(
-            frame.selected
-            and frame.description_status == "completed"
+            frame.description_status == "completed"
             and frame.observation is not None
             for frame in self.session.frames
         )
@@ -2431,6 +2432,13 @@ class WorkflowGUI:
 
             return self._current_population_context()
 
+        try:
+            active_context = self._current_population_context()
+        except ValueError:
+            # Contextul lipsește sau aparține unor observații anterioare.
+            # Cel nou se construiește la pornirea populării.
+            active_context = None
+
         dialog = tk.Toplevel(self.root)
         dialog.title("Ontologie: verificare, populare și revizie")
         dialog.geometry("1000x650")
@@ -2439,10 +2447,7 @@ class WorkflowGUI:
         window = OntologyWindow(
             dialog,
             session_data=session,
-            session_context=(
-                self.session_context
-                if session is not None else None
-            ),
+            session_context=active_context,
             get_session_context=(
                 get_context if session is not None else None
             ),
