@@ -36,6 +36,13 @@ def _json_literal(value) -> Literal:
     )
     return Literal(text)
 
+def populated_analysis_ids(context: SessionContext) -> frozenset[str]:
+    """Analizele care au deja un minigraf original în context."""
+    index = context.dataset.graph(populations_graph_iri(context.session_id))
+    found = set()
+    for node in index.subjects(RDF.type, CTX.PopulationRecord):
+        found.add(str(index.value(node, CTX.analysisId)))
+    return frozenset(found)
 
 def record_population_frames(
     context: SessionContext,

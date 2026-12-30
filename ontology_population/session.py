@@ -19,6 +19,7 @@ from session_context.graph import (
 )
 from session_context.models import SessionContext
 from .bindings import source_id_from_occurrence
+from .population_graphs import populated_analysis_ids
 
 def _population_observation(saved: dict) -> PopulationObservation:
     source = saved["observation"]
@@ -83,6 +84,23 @@ def _population_observation(saved: dict) -> PopulationObservation:
         },
     )
 
+def frames_to_populate(
+    session: dict[str, Any],
+    populated: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """Cadrele selectate, cu observații finalizate, încă nepopulate."""
+    pending = []
+    for frame in session.get("frames", []):
+        observation = frame.get("observation")
+        if not frame.get("selected") or observation is None:
+            continue
+        if frame.get("description_status") != "completed":
+            continue
+        if observation.get("analysis_id") in populated:
+            continue
+        pending.append(frame)
+    return pending
+
 def iter_population_reports(
     session: dict[str, Any],
     *,
@@ -99,19 +117,6 @@ def iter_population_reports(
     if offset < 0:
         raise ValueError("Offsetul trebuie să fie nenegativ.")
 
-    selected = [
-        frame for frame in session["frames"]
-        if frame["selected"]
-        and frame["description_status"] == "completed"
-        and frame["observation"] is not None
-    ][offset:]
-    if not selected:
-        raise ValueError("Nu există observații selectate și finalizate la offsetul cerut.")
-
-    analysis_ids = [frame["observation"]["analysis_id"] for frame in selected]
-    if len(analysis_ids) != len(set(analysis_ids)):
-        raise ValueError("Sesiunea conține ID-uri de analiză duplicate.")
-
     working_context = (
         context
         if context is not None
@@ -125,6 +130,13 @@ def iter_population_reports(
     ):
         raise ValueError(
             "Contextul nu corespunde observațiilor sesiunii."
+        )
+
+    populated = populated_analysis_ids(working_context)
+    selected = frames_to_populate(session, populated)[offset:]
+    if not selected:
+        raise ValueError(
+            "Nu există observații selectate, finalizate și încă nepopulate."
         )
 
     ontology_turtle = ontology_source.graph.serialize(format="turtle")

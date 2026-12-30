@@ -1,8 +1,11 @@
 """Grafurile populate disponibile în memoria sesiunii."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
+from typing import Any
+
+from rdflib import URIRef
 
 from ontology.reader import OntologySource
 from session_context.models import SessionContext
@@ -25,12 +28,41 @@ def _scope_key(
     )
 
 
-@dataclass(frozen=True)
+@dataclass
 class PopulatedFrame:
-    """Metadatele generării și revizia curentă folosită de interfață."""
+    """Un cadru populat: graful generat, revizia și ultima verificare.
+
+    Sesiunea și fereastra de revizie folosesc același obiect, deci o
+    editare sau o verificare se vede în ambele, fără copii.
+    """
 
     source: ReviewFrame
     revision: GraphRevision
+
+    @classmethod
+    def from_candidate(
+        cls,
+        frame: ReviewFrame,
+        ontology_source: OntologySource | None,
+    ) -> "PopulatedFrame":
+        """Pornește revizia unui graf candidat."""
+        classes = frozenset(
+            URIRef(concept.iri) for concept in frame.ontology_classes
+        )
+        schema = None
+        if ontology_source is not None:
+            schema = ontology_source.effective_graph
+
+        revision = GraphRevision(
+            frame.graph,
+            allowed_classes=classes,
+            ontology_graph=schema,
+        )
+        return cls(source=frame, revision=revision)
+
+    def record_reasoning(self, check: dict[str, Any]) -> None:
+        """Păstrează ultimul rezultat al verificării logice."""
+        self.source = replace(self.source, reasoning=check)
 
 
 @dataclass(frozen=True)
@@ -60,8 +92,7 @@ class PopulationState:
 
 
 def prepare_population_state(
-    frames: Sequence[ReviewFrame],
-    revisions: Mapping[str, GraphRevision],
+    entries: Sequence[PopulatedFrame],
     *,
     context: SessionContext,
     ontology_source: OntologySource,
@@ -81,7 +112,8 @@ def prepare_population_state(
     prepared = {}
     seen_frames = set()
 
-    for frame in frames:
+    for entry in entries:
+        frame = entry.source
         if (
             frame.analysis_id in prepared
             or frame.frame_id in seen_frames
@@ -109,19 +141,12 @@ def prepare_population_state(
                 "și ontologiei curente."
             )
 
-        revision = revisions.get(frame.analysis_id)
-        if (
-            not isinstance(revision, GraphRevision)
-            or revision.graph.identifier != frame.graph.identifier
-        ):
+        if entry.revision.graph.identifier != frame.graph.identifier:
             raise ValueError(
                 "Revizia nu corespunde grafului populat."
             )
 
-        prepared[frame.analysis_id] = PopulatedFrame(
-            source=frame,
-            revision=revision,
-        )
+        prepared[frame.analysis_id] = entry
 
     updated.update(prepared)
 

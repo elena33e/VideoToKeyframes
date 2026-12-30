@@ -44,8 +44,11 @@ from ontology_population.review import (
     build_review_frames,
     ReviewFrame
 )
-from ontology_population.session import iter_population_reports
-from ontology_population.revision import GraphRevision
+from ontology_population.population_graphs import populated_analysis_ids
+from ontology_population.session import (
+    frames_to_populate,
+    iter_population_reports,
+)
 from ontology.reader import OntologySource
 from ontology.loader import load_ontology_source
 from reasoning.cache import ReasoningCache
@@ -58,10 +61,10 @@ from session_context.identity.graph import object_for_occurrence
 from session_context.identity.clip_matching.matcher import MatchOccurrence
 from session_context.identity.clip_matching.grouping import MatchGroup
 from session_context.models import SessionContext
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from tkinter.scrolledtext import ScrolledText
-from ontology_population.state import PopulationState
+from ontology_population.state import PopulatedFrame, PopulationState
 from reasoning.service import ENGINES
 from gui.ontology.clip_match_result import (
     CHECK_LABELS,
@@ -270,11 +273,7 @@ class OntologyWindow(ttk.Frame):
             session_context: SessionContext | None = None,
             get_session_context: Callable[[], SessionContext] | None = None,
             on_population_report: Callable[
-                                      [
-                                          OntologySource,
-                                          list[ReviewFrame],
-                                          dict[str, GraphRevision],
-                                      ],
+                                      [OntologySource, list[PopulatedFrame]],
                                       SessionContext,
                                   ] | None = None,
             get_population_state: Callable[[], PopulationState | None] | None = None,
@@ -307,7 +306,6 @@ class OntologyWindow(ttk.Frame):
         self.clip_proposals: ClipMatchProposals | None = None
         self.clip_context: SessionContext | None = None
         self.clip_history: list[ClipMatchProposals] = []
-        self.received_groups = 0
         self.received = 0
         self.session_context = session_context
         self.get_session_context = get_session_context
@@ -563,7 +561,7 @@ class OntologyWindow(ttk.Frame):
 
         self.generate_button = ttk.Button(
             form,
-            text="Generează pentru cadrele selectate",
+            text="Generează pentru cadrele nepopulate",
             command=self._start,
         )
         self.generate_button.grid(
@@ -593,6 +591,7 @@ class OntologyWindow(ttk.Frame):
         )
         self._refresh_ontology_summary()
         self._refresh_action_buttons()
+        self._restore_review()
 
     def _status_label(self, parent: tk.Misc, lines: int = 2) -> tk.Label:
         """Eticheta mesajului de stare a unei file, cu loc rezervat.
@@ -729,15 +728,71 @@ class OntologyWindow(ttk.Frame):
 
         return path, rdf_format, engine
 
+    def _populated_analyses(self) -> frozenset[str]:
+        if self.session_context is None:
+            return frozenset()
+        return populated_analysis_ids(self.session_context)
+
     def _can_populate(self) -> bool:
         if self.session_data is None:
             return bool(self.session_path.get().strip())
 
-        return any(
-            frame.get("selected")
-            and frame.get("description_status") == "completed"
-            and frame.get("observation") is not None
-            for frame in self.session_data.get("frames", [])
+        populated = self._populated_analyses()
+        if populated and self.review is None:
+            # Grafurile din context provin din altă ontologie.
+            return False
+
+        return bool(frames_to_populate(self.session_data, populated))
+
+    def _open_review(
+            self,
+            entries: Sequence[PopulatedFrame],
+            ontology_source: OntologySource,
+            engine: str,
+    ) -> None:
+        if self.review is not None:
+            self.review.destroy()
+
+        self.review = OntologyReview(
+            self.review_tab,
+            entries,
+            ontology_source=ontology_source,
+            reasoning_cache=self.reasoning_cache,
+            get_external_busy=lambda: (
+                    self.generating or self.checking_ontology
+            ),
+            leave_confirmed_group=self._leave_confirmed_group,
+            cancel_separation=self._cancel_separation,
+        )
+        self.review.reasoner.set(engine)
+        self.review.pack(fill="both", expand=True)
+        self.tabs.tab(self.review_tab, state="normal")
+        self.tabs.select(self.review_tab)
+        self._refresh_action_buttons()
+
+    def _restore_review(self) -> None:
+        """Reface revizia din grafurile deja populate în această sesiune."""
+        context = self.session_context
+        source = self.verified_ontology
+        if self.get_population_state is None or context is None or source is None:
+            return
+
+        population = self.get_population_state()
+        if population is None or not population.matches(context, source):
+            if self._populated_analyses():
+                self._set_status(
+                    "Cadrele acestei sesiuni au fost populate cu altă "
+                    "ontologie sau cu altă versiune a ei. Pentru o populare "
+                    "nouă, importă din nou cadrele.",
+                    STATUS_WARNING,
+                )
+            return
+
+        entries = population.frames_for(context, source)
+        self._open_review(entries, source, self.reasoner.get())
+        self.tabs.tab(self.clip_tab, state="normal")
+        self.status.set(
+            f"{len(entries)} grafuri populate anterior în această sesiune."
         )
 
     def _allowed_choices(
@@ -950,7 +1005,7 @@ class OntologyWindow(ttk.Frame):
 
         if not self._can_populate():
             self.status.set(
-                "Popularea necesită o sesiune cu observații selectate."
+                "Nu există cadre selectate, descrise și încă nepopulate."
             )
             return
 
@@ -999,7 +1054,6 @@ class OntologyWindow(ttk.Frame):
         )
         self._clear_clip_groups()
         self.received = 0
-        self.received_groups = 0
         self.generating = True
         self._refresh_action_buttons()
         self.status.set("Se generează grafurile candidate…")
@@ -1447,10 +1501,8 @@ class OntologyWindow(ttk.Frame):
 
     def _record_report(
             self,
-            report: dict[str, Any],
             ontology_source: OntologySource,
-            frames: list[ReviewFrame],
-            revisions: dict[str, GraphRevision],
+            entries: list[PopulatedFrame],
     ) -> None:
         if self.on_population_report is None:
             return
@@ -1458,8 +1510,7 @@ class OntologyWindow(ttk.Frame):
         try:
             self.session_context = self.on_population_report(
                 ontology_source,
-                frames,
-                revisions,
+                entries,
             )
         except Exception as exc:
             # Rezultatele rămân disponibile în revizie.
@@ -2322,45 +2373,30 @@ class OntologyWindow(ttk.Frame):
             self.status.set(payload)
 
         elif kind == "batch":
-            frames, report, ontology_source, engine = payload
+            frames, _report, ontology_source, engine = payload
 
-            if self.received == 0 or self.review is None:
-                if self.review is not None:
-                    self.review.destroy()
-
-                self.review = OntologyReview(
-                    self.review_tab,
-                    frames,
-                    ontology_source=ontology_source,
-                    reasoning_cache=self.reasoning_cache,
-                    get_external_busy=lambda: (
-                            self.generating or self.checking_ontology
-                    ),
-                    leave_confirmed_group=self._leave_confirmed_group,
-                    cancel_separation=self._cancel_separation,
+            entries = []
+            for frame in frames:
+                entries.append(
+                    PopulatedFrame.from_candidate(frame, ontology_source)
                 )
-                self.review.reasoner.set(engine)
-                self.review.pack(fill="both", expand=True)
-                self.tabs.tab(self.review_tab, state="normal")
-                self.tabs.select(self.review_tab)
-                self._refresh_action_buttons()
-            else:
-                self.review.add_frames(frames)
 
-            self._record_report(
-                report,
-                ontology_source,
-                frames,
-                self.review.revisions,
+            # În sesiunea aplicației, cadrele noi se adaugă la revizie.
+            replaces_review = (
+                    self.received == 0 and self.on_population_report is None
             )
+            if self.review is None or replaces_review:
+                self._open_review(entries, ontology_source, engine)
+            else:
+                self.review.add_frames(entries)
+
+            self._record_report(ontology_source, entries)
             self.review.set_automatic_pending(
                 frame.analysis_id for frame in frames
             )
-
-            self.received_groups += 1
             self.received += len(frames)
             self.status.set(
-                f"{self.received} grafuri disponibile. "
+                f"{self.received} grafuri generate. "
                 "Verificarea logică rulează în fundal."
                 + self._context_status()
             )
@@ -2404,7 +2440,7 @@ class OntologyWindow(ttk.Frame):
 
                 message = (
 
-                    f"Procesare încheiată. {self.received} grafuri disponibile. "
+                    f"Procesare încheiată. {self.received} grafuri generate. "
 
                     "Consultă rezultatele verificării în revizie."
 

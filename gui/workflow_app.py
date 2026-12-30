@@ -66,9 +66,9 @@ from gui.ontology.window import OntologyWindow, ontology_description
 from reasoning.cache import ReasoningCache
 from reasoning.store import OntologyCheckStore
 from reasoning.service import ENGINES
-from ontology_population.review import ReviewFrame
 from ontology_population.revision import GraphRevision
 from ontology_population.state import (
+    PopulatedFrame,
     PopulationState,
     prepare_population_state,
 )
@@ -2260,15 +2260,13 @@ class WorkflowGUI:
     def _receive_population_report(
             self,
             ontology_source: OntologySource,
-            frames: list[ReviewFrame],
-            revisions: dict[str, GraphRevision],
+            entries: list[PopulatedFrame],
     ) -> SessionContext:
         """Pregătește starea populării și înregistrează grafurile grupului."""
         context = self._current_population_context()
 
         prepared_state = prepare_population_state(
-            frames,
-            revisions,
+            entries,
             context=context,
             ontology_source=ontology_source,
             previous=self.population_state,
@@ -2289,13 +2287,16 @@ class WorkflowGUI:
         previous_size = len(context.dataset)
 
         # Dacă înregistrarea eșuează, starea pregătită nu devine activă.
+        frames = []
+        for entry in entries:
+            frames.append(entry.source)
         record_population_frames(context, frames)
 
         self.session_context = context
         self.population_state = prepared_state
 
-        for revision in revisions.values():
-            revision.add_listener(self._revision_changed)
+        for entry in entries:
+            entry.revision.add_listener(self._revision_changed)
 
         if len(context.dataset) != previous_size:
             self._mark_context_changed()
@@ -2431,6 +2432,13 @@ class WorkflowGUI:
 
             return self._current_population_context()
 
+        try:
+            active_context = self._current_population_context()
+        except ValueError:
+            # Contextul lipsește sau aparține unor observații anterioare.
+            # Cel nou se construiește la pornirea populării.
+            active_context = None
+
         dialog = tk.Toplevel(self.root)
         dialog.title("Ontologie: verificare, populare și revizie")
         dialog.geometry("1000x650")
@@ -2439,10 +2447,7 @@ class WorkflowGUI:
         window = OntologyWindow(
             dialog,
             session_data=session,
-            session_context=(
-                self.session_context
-                if session is not None else None
-            ),
+            session_context=active_context,
             get_session_context=(
                 get_context if session is not None else None
             ),

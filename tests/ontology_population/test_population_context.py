@@ -1,4 +1,4 @@
-"""Starea populării se pregătește din cadre, revizii și contextul sesiunii."""
+"""Starea populării se pregătește din cadrele populate și contextul sesiunii."""
 
 import tempfile
 import unittest
@@ -9,10 +9,12 @@ import tests.ontology_population.test_population_sources as fixtures
 
 from ontology.reader import read_ontology_source
 from ontology_population.review import build_review_frames
-from ontology_population.revision import GraphRevision
 from ontology_population.session import iter_population_reports
 from session_context.graph import build_session_context
-from ontology_population.state import prepare_population_state
+from ontology_population.state import (
+    PopulatedFrame,
+    prepare_population_state,
+)
 
 class PopulationContextTest(unittest.TestCase):
     def setUp(self):
@@ -75,34 +77,29 @@ class PopulationContextTest(unittest.TestCase):
         self.assertEqual(observations, set(self.context.observations))
 
     def prepared_population(self):
-        frames = build_review_frames(self.session, self.report)
-        revisions = {
-            frame.analysis_id: GraphRevision(frame.graph)
-            for frame in frames
-        }
+        populated = []
+        for frame in build_review_frames(self.session, self.report):
+            populated.append(
+                PopulatedFrame.from_candidate(frame, self.ontology)
+            )
         state = prepare_population_state(
-            frames,
-            revisions,
+            populated,
             context=self.context,
             ontology_source=self.ontology,
         )
-        return state, frames, revisions
+        return state, populated
 
     def test_population_state_keeps_existing_revisions(self):
-        state, frames, revisions = self.prepared_population()
+        state, populated = self.prepared_population()
         entries = state.frames_for(self.context, self.ontology)
 
-        self.assertEqual(len(frames), len(entries))
+        self.assertEqual(len(populated), len(entries))
 
-        for entry, frame in zip(entries, frames, strict=True):
-            self.assertIs(frame, entry.source)
-            self.assertIs(
-                revisions[frame.analysis_id],
-                entry.revision,
-            )
+        for expected, entry in zip(populated, entries, strict=True):
+            self.assertIs(expected, entry)
 
     def test_population_state_rejects_stale_inputs(self):
-        state, _, _ = self.prepared_population()
+        state, _ = self.prepared_population()
 
         cases = (
             (
@@ -121,17 +118,18 @@ class PopulationContextTest(unittest.TestCase):
                     state.frames_for(context, ontology)
 
     def test_invalid_group_preserves_previous_population_state(self):
-        state, frames, revisions = self.prepared_population()
+        state, populated = self.prepared_population()
+        first, second = populated
+        foreign = replace(
+            second,
+            source=replace(second.source, session_id="another-session"),
+        )
         before = state.frames_for(self.context, self.ontology)
         quads = self.quads()
 
         with self.assertRaises(ValueError):
             prepare_population_state(
-                [
-                    frames[0],
-                    replace(frames[1], session_id="another-session"),
-                ],
-                revisions,
+                [first, foreign],
                 context=self.context,
                 ontology_source=self.ontology,
                 previous=state,
