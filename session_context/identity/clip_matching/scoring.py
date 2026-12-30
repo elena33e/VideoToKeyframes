@@ -14,7 +14,8 @@ Diferențe față de articol, impuse de graful produs din cadre:
   conținutul ei informațional (Seco et al., 2004), sau când alt obiect
   din cadru i se potrivește la fel de bine;
 - strategia este cea optimistă: un slot valorizat la o singură apariție
-  nu intră în calcul;
+  nu intră în calcul, iar o valoare în plus nu este o diferență;
+- indivizii deduși, fără apariție observată, nu sunt dovezi;
 - ponderile și pragul t nu sunt calibrate: sunt valori implicite;
 - acoperirea nu vine din articol.
 """
@@ -122,12 +123,16 @@ def read_slots(
     individual: Node,
     excluded: set[URIRef],
     known_individuals: set[URIRef],
+    observed_individuals: set[URIRef],
     max_depth: int,
 ) -> dict[URIRef, set[Node]]:
     """Adună valorile apariției, indiferent pe ce cale ajung la ea.
 
-    Un literal sau un individ cunoscut intră ca atare. Un nod din cadru
-    intră prin clasele lui. Cheia este predicatul ultimei muchii.
+    Un literal sau un individ al ontologiei intră ca atare, iar un obiect
+    observat intră prin clasele lui. Un individ dedus nu este dovadă, fiindcă
+    modelul îl scrie la un cadru și îl omite la altul; prin el se ajunge
+    numai la literali și la indivizii ontologiei.
+    Cheia este predicatul ultimei muchii.
     """
     slots: dict[URIRef, set[Node]] = defaultdict(set)
     visited = {individual}
@@ -137,6 +142,8 @@ def read_slots(
     while frontier and depth < max_depth:
         next_frontier = []
         for node in frontier:
+            node_is_observed = node in observed_individuals
+
             for predicate, value in graph.predicate_objects(node):
                 if predicate in excluded:
                     continue
@@ -152,12 +159,16 @@ def read_slots(
                 if not isinstance(value, (URIRef, BNode)):
                     continue
 
-                for class_iri in graph.objects(value, RDF.type):
-                    if not isinstance(class_iri, URIRef):
+                if value in observed_individuals:
+                    if not node_is_observed:
                         continue
-                    if class_iri in (OWL.NamedIndividual, OWL.Thing):
-                        continue
-                    slots[predicate].add(class_iri)
+
+                    for class_iri in graph.objects(value, RDF.type):
+                        if not isinstance(class_iri, URIRef):
+                            continue
+                        if class_iri in (OWL.NamedIndividual, OWL.Thing):
+                            continue
+                        slots[predicate].add(class_iri)
 
                 if value not in visited:
                     visited.add(value)
@@ -199,11 +210,16 @@ def has_competitor(
     return False
 
 
-def jaccard(left: frozenset[Node], right: frozenset[Node]) -> float:
-    union = left | right
-    if not union:
+def value_overlap(left: frozenset[Node], right: frozenset[Node]) -> float:
+    """Cât din mulțimea mai mică se regăsește în cealaltă.
+
+    O valoare în plus la o apariție poate fi omisă la cealaltă, deci nu
+    este o diferență.
+    """
+    smaller = min(len(left), len(right))
+    if smaller == 0:
         return 0.0
-    return len(left & right) / len(union)
+    return len(left & right) / smaller
 
 
 def iter_appearance_scores(
@@ -227,6 +243,10 @@ def iter_appearance_scores(
         if isinstance(term, URIRef):
             known_individuals.add(term)
 
+    observed_individuals = set()
+    for appearance in appearances:
+        observed_individuals.add(appearance.individual_iri)
+
     class_relations = ClassRelationIndex(ontology_source)
     inspect_classes = cache(class_relations.inspect)
 
@@ -248,7 +268,7 @@ def iter_appearance_scores(
         if individual not in slots_cache:
             slots_cache[individual] = read_slots(
                 graph, individual, excluded, known_individuals,
-                settings.max_depth,
+                observed_individuals, settings.max_depth,
             )
         return slots_cache[individual]
 
@@ -306,7 +326,7 @@ def iter_appearance_scores(
             similarity = None
             matched = False
             if left_values and right_values:
-                similarity = jaccard(left_values, right_values)
+                similarity = value_overlap(left_values, right_values)
                 matched = similarity >= settings.threshold
 
             comparisons.append(PropertyComparison(

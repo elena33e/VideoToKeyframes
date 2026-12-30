@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rdflib import Graph, Literal, RDF, RDFS, URIRef
+from rdflib import Graph, Literal, OWL, RDF, RDFS, URIRef
 
 from ontology.reader import OntologySource
 from session_context.identity.clip_matching.matcher import MatchOccurrence
@@ -21,12 +21,15 @@ EX = "https://example.test/scoring#"
 EGG = URIRef(EX + "Egg")
 VESSEL = URIRef(EX + "Vessel")
 PHYSICAL = URIRef(EX + "PhysicalObject")
-DIMENSION = URIRef(EX + "Lustrous")
+LUSTROUS = URIRef(EX + "Lustrous")
 FEATURE = URIRef(EX + "Feature")
+ACTIVITY = URIRef(EX + "Activity")
 
 HAS_DIMENSION = URIRef(EX + "hasDimension")
 BEARS_FEATURE = URIRef(EX + "bearsFeature")
 HAS_COLOUR = URIRef(EX + "hasColour")
+PRODUCED_BY = URIRef(EX + "producedBy")
+USES = URIRef(EX + "uses")
 
 
 def iri(name):
@@ -155,44 +158,94 @@ class ClipScoringTest(unittest.TestCase):
         for item in items:
             self.assertIsNone(item.score)
 
-    def test_slot_found_on_different_paths_is_compared(self):
+    def test_ontology_value_is_found_through_a_deduced_individual(self):
+        source = make_source()
+        source.effective_graph.add((LUSTROUS, RDF.type, OWL.NamedIndividual))
         graph = Graph()
         left = occurrence("a", "frame-1", EGG)
         right = occurrence("b", "frame-2", EGG)
 
-        # Stânga: oul are direct dimensiunea.
-        graph.add((iri("lustre-a"), RDF.type, DIMENSION))
-        graph.add((left.individual_iri, HAS_DIMENSION, iri("lustre-a")))
+        # Stânga: oul are direct valoarea din ontologie.
+        graph.add((left.individual_iri, HAS_DIMENSION, LUSTROUS))
 
-        # Dreapta: oul poartă o trăsătură care are dimensiunea.
+        # Dreapta: oul poartă o trăsătură dedusă care are valoarea.
         graph.add((iri("feature-b"), RDF.type, FEATURE))
-        graph.add((iri("lustre-b"), RDF.type, DIMENSION))
         graph.add((right.individual_iri, BEARS_FEATURE, iri("feature-b")))
-        graph.add((iri("feature-b"), HAS_DIMENSION, iri("lustre-b")))
+        graph.add((iri("feature-b"), HAS_DIMENSION, LUSTROUS))
 
-        items = self.score([left, right], graph)
+        items = self.score([left, right], graph, source)
 
         self.assertEqual(len(items), 1)
         item = items[0]
         self.assertEqual(item.score, 1.0)
+        self.assertEqual(item.coverage, 1.0)
 
         slots = {}
         for comparison in item.comparisons:
             slots[comparison.predicate] = comparison
         self.assertTrue(slots[HAS_DIMENSION].matched)
-        self.assertIsNone(slots[BEARS_FEATURE].similarity)
+        # Trăsătura dedusă nu este ea însăși o dovadă.
+        self.assertNotIn(BEARS_FEATURE, slots)
+
+    def test_links_to_deduced_individuals_are_not_evidence(self):
+        # Activitatea este scrisă numai la un cadru, ca la piesa croșetată.
+        graph = Graph()
+        left = occurrence("a", "frame-1", EGG)
+        right = occurrence("b", "frame-2", EGG)
+        tool = occurrence("tool", "frame-2", VESSEL)
+        graph.add((tool.individual_iri, RDF.type, VESSEL))
+        graph.add((iri("activity-b"), RDF.type, ACTIVITY))
+        graph.add((iri("activity-b"), USES, tool.individual_iri))
+        graph.add((right.individual_iri, PRODUCED_BY, iri("activity-b")))
+
+        items = self.score([left, right, tool], graph)
+
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].score, 1.0)
+        self.assertEqual(items[0].coverage, 1.0)
+        self.assertEqual(len(items[0].comparisons), 1)
+
+    def test_links_to_observed_objects_are_compared_by_class(self):
+        graph = Graph()
+        left = occurrence("a", "frame-1", EGG)
+        left_tool = occurrence("tool-a", "frame-1", VESSEL)
+        right = occurrence("b", "frame-2", EGG)
+        right_tool = occurrence("tool-b", "frame-2", VESSEL)
+        for owner, tool in ((left, left_tool), (right, right_tool)):
+            graph.add((tool.individual_iri, RDF.type, VESSEL))
+            graph.add((owner.individual_iri, USES, tool.individual_iri))
+
+        items = self.score([left, left_tool, right, right_tool], graph)
+
+        matched = {}
+        for item in items:
+            if item.candidate.left.classes == (EGG,):
+                for comparison in item.comparisons:
+                    matched[comparison.predicate] = comparison.matched
+        self.assertEqual(matched, {RDF.type: True, USES: True})
 
     def test_value_missing_on_one_side_is_ignored_not_penalised(self):
         graph = Graph()
         left = occurrence("a", "frame-1", EGG)
         right = occurrence("b", "frame-2", EGG)
-        graph.add((iri("lustre-b"), RDF.type, DIMENSION))
-        graph.add((right.individual_iri, HAS_DIMENSION, iri("lustre-b")))
+        graph.add((right.individual_iri, HAS_COLOUR, Literal("roșu")))
 
         items = self.score([left, right], graph)
 
         self.assertEqual(items[0].score, 1.0)
         self.assertAlmostEqual(items[0].coverage, 1.0 / 1.5)
+
+    def test_additional_value_is_not_a_difference(self):
+        graph = Graph()
+        left = occurrence("a", "frame-1", EGG)
+        right = occurrence("b", "frame-2", EGG)
+        graph.add((left.individual_iri, HAS_COLOUR, Literal("roșu")))
+        graph.add((left.individual_iri, HAS_COLOUR, Literal("negru")))
+        graph.add((right.individual_iri, HAS_COLOUR, Literal("roșu")))
+
+        items = self.score([left, right], graph)
+
+        self.assertEqual(items[0].score, 1.0)
 
     def test_different_literals_lower_the_score(self):
         graph = Graph()
@@ -226,6 +279,7 @@ class ClipScoringTest(unittest.TestCase):
         graph.add((left.individual_iri, HAS_COLOUR, Literal("roșu")))
         graph.add((left.individual_iri, HAS_COLOUR, Literal("negru")))
         graph.add((right.individual_iri, HAS_COLOUR, Literal("roșu")))
+        graph.add((right.individual_iri, HAS_COLOUR, Literal("verde")))
 
         strict = self.score(
             [left, right], graph, settings=ScoringSettings(threshold=0.75),
@@ -234,7 +288,7 @@ class ClipScoringTest(unittest.TestCase):
             [left, right], graph, settings=ScoringSettings(threshold=0.50),
         )
 
-        # Jaccard = 0.5: sub pragul 0.75, la pragul 0.50 se potrivește.
+        # Una din două valori comune, 0.5: sub pragul 0.75, la pragul 0.50 se potrivește.
         self.assertAlmostEqual(strict[0].score, 2.0 / 3.0)
         self.assertEqual(loose[0].score, 1.0)
 
