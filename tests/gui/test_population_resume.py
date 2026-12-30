@@ -283,8 +283,10 @@ class PopulationResumeTest(unittest.TestCase):
         self.assertEqual({self.analysis_id(self.second)}, self.chosen())
 
     def test_unticking_in_step_two_keeps_the_described_frames(self):
+        self.window.close()
         self.select_for_description()
 
+        self.assertEqual(set(), self.app.gallery.selected_ids())
         self.assertEqual(2, len(self.app.result_tree.get_children()))
         self.assertTrue(self.app._can_open_ontology())
 
