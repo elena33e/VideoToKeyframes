@@ -10,6 +10,8 @@ from ontology.names import local_name
 
 
 TOP_CLASSES = {OWL.Thing, RDFS.Resource}
+# Tipuri care spun ce fel de resursă este un IRI, nu din ce clasă face parte.
+META_TYPES = {OWL.NamedIndividual, OWL.Class, OWL.Thing}
 NO_PARENT_GROUP = "(fără superclasă)"
 
 
@@ -26,10 +28,16 @@ class ClassHierarchy:
                 self._parents[key] = set()
             self._parents[key].add(str(parent))
 
-        self._individuals = set()
+        self._individual_classes = {}
         for individual in graph.subjects(RDF.type, OWL.NamedIndividual):
-            if isinstance(individual, URIRef):
-                self._individuals.add(str(individual))
+            if not isinstance(individual, URIRef):
+                continue
+            classes = []
+            for class_iri in graph.objects(individual, RDF.type):
+                if isinstance(class_iri, URIRef) and class_iri not in META_TYPES:
+                    classes.append(class_iri)
+            classes.sort(key=str)
+            self._individual_classes[str(individual)] = tuple(classes)
 
         self._ancestors = {}
 
@@ -77,4 +85,8 @@ class ClassHierarchy:
         return " + ".join(names)
 
     def is_individual(self, iri) -> bool:
-        return str(iri) in self._individuals
+        return str(iri) in self._individual_classes
+
+    def individual_classes(self, iri) -> tuple[URIRef, ...] | None:
+        """Clasele unui individ predefinit; None dacă nu este unul."""
+        return self._individual_classes.get(str(iri))

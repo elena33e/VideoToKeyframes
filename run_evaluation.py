@@ -163,10 +163,10 @@ def main() -> None:
     entities_revised = {}
     for record in records:
         individuals_original[record.frame_id] = predicted_individuals(
-            context, record, record.original, hierarchy.is_individual,
+            context, record, record.original, hierarchy.individual_classes,
         )
         individuals_revised[record.frame_id] = predicted_individuals(
-            context, record, record.revised, hierarchy.is_individual,
+            context, record, record.revised, hierarchy.individual_classes,
         )
         entities_revised[record.frame_id] = predicted_entities(
             context, record, record.revised,

@@ -150,9 +150,9 @@ class PopulationLoadTest(unittest.TestCase):
         graph.add((ontology_value, RDF.type, URIRef("urn:test:Culoare")))
 
         record = self.record_for(population_records(self.context))
+        ontology_classes = {ontology_value: (URIRef("urn:test:Culoare"),)}
         found = predicted_individuals(
-            self.context, record, record.original,
-            lambda value: value == ontology_value,
+            self.context, record, record.original, ontology_classes.get,
         )
 
         by_iri = {}
@@ -162,7 +162,27 @@ class PopulationLoadTest(unittest.TestCase):
         self.assertIsNone(by_iri[event].occurrence_iri)
         self.assertIsNotNone(by_iri[self.individual].occurrence_iri)
         self.assertEqual(by_iri[self.individual].values, (ontology_value,))
+        # Un tip repetat de model nu este o descriere a valorii.
         self.assertNotIn(ontology_value, by_iri)
+
+    def test_described_ontology_individual_is_a_prediction(self):
+        symbol = URIRef("urn:test:Simbol_lant")
+        symbol_class = URIRef("urn:test:Simbol")
+        graph = self.context.dataset.graph(self.frame.graph.identifier)
+        graph.add((symbol, RDFS.comment, Literal("Apare în antet.")))
+
+        record = self.record_for(population_records(self.context))
+        found = predicted_individuals(
+            self.context, record, record.original,
+            {symbol: (symbol_class,)}.get,
+        )
+
+        by_iri = {}
+        for item in found:
+            by_iri[item.individual_iri] = item
+        self.assertEqual(by_iri[symbol].classes, (symbol_class,))
+        self.assertEqual(by_iri[symbol].values, (symbol,))
+        self.assertIsNone(by_iri[symbol].occurrence_iri)
 
     def test_label_uses_rdfs_label_or_falls_back_to_local_name(self):
         graph = Graph()

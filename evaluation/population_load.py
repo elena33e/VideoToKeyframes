@@ -170,13 +170,17 @@ def predicted_individuals(
     context: SessionContext,
     record: FramePopulation,
     graph: Graph,
-    is_ontology_individual,
+    ontology_classes_of,
 ) -> tuple[PredictedEntity, ...]:
-    """Toți indivizii creați de model în minigraful cadrului.
+    """Toți indivizii despre care modelul afirmă ceva în graful cadrului.
 
     Un individ e creat de model dacă IRI-ul lui începe cu identificatorul
     grafului (IRI-urile rezervate și cele cu instance_iri_prefix).
-    Indivizii predefiniți ai ontologiei nu sunt predicții, ci valori.
+    Un individ predefinit al ontologiei este predicție numai când modelul
+    îl descrie, adică spune despre el altceva decât tipul; altfel este
+    doar o valoare.
+
+    ontology_classes_of dă clasele unui individ predefinit sau None.
     """
     prefix = str(graph.identifier)
 
@@ -199,7 +203,7 @@ def predicted_individuals(
         for predicate, value in graph.predicate_objects(individual):
             if predicate == RDF.type or not isinstance(value, URIRef):
                 continue
-            if is_ontology_individual(value):
+            if ontology_classes_of(value) is not None:
                 values.add(value)
 
         label = _label_of(graph, individual)
@@ -212,6 +216,27 @@ def predicted_individuals(
                 label=label,
                 classes=classes,
                 values=tuple(sorted(values, key=str)),
+            )
+        )
+    described = set()
+    for subject, predicate in graph.subject_predicates():
+        if predicate != RDF.type:
+            described.add(subject)
+
+    for individual in sorted(described, key=str):
+        classes = ontology_classes_of(individual)
+        if classes is None:
+            continue
+
+        individuals.append(
+            PredictedEntity(
+                frame_id=record.frame_id,
+                occurrence_iri=None,
+                individual_iri=individual,
+                label=local_name(individual),
+                classes=classes,
+                # Coloana „valori” spune ce individ predefinit se așteaptă.
+                values=(individual,),
             )
         )
 
